@@ -1,0 +1,20 @@
+package com.heimdall.service.risk;
+
+public final class RiskAssessmentRule {
+
+    private RiskAssessmentRule() {}
+
+    public static final String RULE_BLOCK_STALE_COMMIT = "RULE_BLOCK_STALE_COMMIT";
+    public static final String RULE_BLOCK_STALE_FINDING_VERIFICATION = "RULE_BLOCK_STALE_FINDING_VERIFICATION";
+    public static final String RULE_BLOCK_VERIFIED_CRITICAL = "RULE_BLOCK_VERIFIED_CRITICAL";
+    public static final String RULE_BLOCK_VERIFIED_SECURITY = "RULE_BLOCK_VERIFIED_SECURITY";
+    public static final String RULE_REVIEW_VERIFIED_DEFECT = "RULE_REVIEW_VERIFIED_DEFECT";
+    public static final String RULE_REVIEW_UNVERIFIED_HIGH_RISK = "RULE_REVIEW_UNVERIFIED_HIGH_RISK";
+    public static final String RULE_REVIEW_UNVERIFIED_MEDIUM_RISK = "RULE_REVIEW_UNVERIFIED_MEDIUM_RISK";
+    public static final String RULE_REVIEW_UNVERIFIED_LOW_RISK = "RULE_REVIEW_UNVERIFIED_LOW_RISK";
+    public static final String RULE_REVIEW_MISSING_VERIFICATION = "RULE_REVIEW_MISSING_VERIFICATION";
+    public static final String RULE_REVIEW_INVALID_SEVERITY = "RULE_REVIEW_INVALID_SEVERITY";
+    public static final String RULE_REVIEW_CONTEXT_TRUNCATED = "RULE_REVIEW_CONTEXT_TRUNCATED";
+    public static final String RULE_REVIEW_AGENT_INCOMPLETE = "RULE_REVIEW_AGENT_INCOMPLETE";
+    public static final String RULE_MERGE_CLEAN_VERIFIED = "RULE_MERGE_CLEAN_VERIFIED";
+}

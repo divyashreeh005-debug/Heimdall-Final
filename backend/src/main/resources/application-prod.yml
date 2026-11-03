@@ -1,0 +1,15 @@
+# Production profile: no localhost fallbacks. The application refuses to start if these are unset.
+heimdall:
+  security:
+    dev-mode-allowed: false
+  frontend-url: ${HEIMDALL_FRONTEND_URL}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS}
+
+server:
+  # Honour X-Forwarded-* from the TLS-terminating proxy so Secure cookies and redirects use https.
+  forward-headers-strategy: framework
+  servlet:
+    session:
+      cookie:
+        secure: true
