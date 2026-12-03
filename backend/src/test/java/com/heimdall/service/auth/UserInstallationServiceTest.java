@@ -96,5 +96,52 @@ class UserInstallationServiceTest {
             assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatusCode());
             assertTrue(ex.getReason().contains("callback URL"));
         }
+
+        @Test
+        @DisplayName("Forces GitHub account picker using prompt=select_account")
+        void buildsConnectUrlWithSelectAccountPrompt() {
+            HeimdallUserPrincipal principal = mockPrincipal();
+            mockGitHubProps("heimdall-app", "client-123", "secret-456", "http://localhost:8080/api/v1/auth/github/callback");
+
+            var response = service.getConnectGitHubUrl(principal);
+            assertNotNull(response.installUrl());
+            assertTrue(response.installUrl().startsWith("https://github.com/login/oauth/authorize?client_id=client-123"));
+            assertTrue(response.installUrl().endsWith("&prompt=select_account"));
+            assertFalse(response.installUrl().contains("&login"));
+            assertFalse(response.installUrl().contains("prompt=consent"));
+        }
+
+        @Test
+        @DisplayName("Blocks linking another user's active personal GitHub installation")
+        void rejectsClaimingAnotherUsersPersonalInstallation() {
+            java.util.UUID actingUserId = java.util.UUID.randomUUID();
+            HeimdallUserPrincipal principal = mock(HeimdallUserPrincipal.class);
+            when(principal.getUserId()).thenReturn(actingUserId);
+
+            com.heimdall.persistence.entity.UserEntity otherOwner = new com.heimdall.persistence.entity.UserEntity(
+                    "other@example.com", "hash", "Other User", "USER");
+            otherOwner.setId(java.util.UUID.randomUUID());
+
+            com.heimdall.persistence.entity.UserGitHubInstallationEntity existingLink =
+                    new com.heimdall.persistence.entity.UserGitHubInstallationEntity(otherOwner, 999L, "1dt25mc016-alt", "User");
+            existingLink.setStatus("ACTIVE");
+
+            when(stateService.consume(anyString())).thenReturn(java.util.Optional.of(actingUserId));
+            when(gitHubApiClient.exchangeUserAuthorizationCode("code-1")).thenReturn("tok-1");
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            var userInstall = mapper.createObjectNode().put("id", 999L);
+            var appInstall = mapper.createObjectNode().put("id", 999L);
+            appInstall.putObject("account").put("login", "1dt25mc016-alt").put("type", "User");
+            when(gitHubApiClient.listUserInstallations("tok-1")).thenReturn(java.util.List.of(userInstall));
+            when(gitHubApiClient.listAppInstallations()).thenReturn(java.util.List.of(appInstall));
+            when(userRepository.findById(actingUserId)).thenReturn(java.util.Optional.of(
+                    new com.heimdall.persistence.entity.UserEntity("new@example.com", "hash", "New User", "USER")));
+            when(installationRepository.findByInstallationId(999L)).thenReturn(java.util.List.of(existingLink));
+
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
+                    service.associateInstallation(principal,
+                            new com.heimdall.api.dto.AuthDtos.InstallationCallbackRequest(999L, "state-1", "code-1")));
+            assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+        }
     }
 }

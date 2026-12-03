@@ -114,7 +114,7 @@ class BugDetectionAgentTest {
     }
 
     @Test
-    void discardsHallucinatedFileNotPresentInContext() {
+    void capturesHallucinatedFileNotPresentInContextAsRejected() {
         AgentContextFile file = new AgentContextFile(
                 "src/main/OrderCalculator.java",
                 ChangeType.MODIFIED,
@@ -154,12 +154,17 @@ class BugDetectionAgentTest {
         AgentResult result = agent.execute(input).join();
 
         assertThat(result.status()).isEqualTo(AgentExecutionStatus.SUCCESS);
-        // Hallucinated finding is safely discarded
-        assertThat(result.findings()).isEmpty();
+        // Hallucinated finding is captured as REJECTED for hallucination rate metrics
+        assertThat(result.findings()).hasSize(1);
+        ReviewFinding rejected = result.findings().get(0);
+        assertThat(rejected.verificationStatus()).isEqualTo(VerificationStatus.REJECTED);
+        assertThat(rejected.severity()).isEqualTo(FindingSeverity.INFO);
+        assertThat(rejected.filePath()).isEqualTo("src/main/ImaginaryFile.java");
+        assertThat(rejected.title()).contains("Hallucinated File");
     }
 
     @Test
-    void discardsUngroundedEvidenceSnippet() {
+    void capturesUngroundedEvidenceSnippetAsRejected() {
         AgentContextFile file = new AgentContextFile(
                 "src/main/OrderCalculator.java",
                 ChangeType.MODIFIED,
@@ -199,7 +204,11 @@ class BugDetectionAgentTest {
         AgentResult result = agent.execute(input).join();
 
         assertThat(result.status()).isEqualTo(AgentExecutionStatus.SUCCESS);
-        assertThat(result.findings()).isEmpty();
+        assertThat(result.findings()).hasSize(1);
+        ReviewFinding rejected = result.findings().get(0);
+        assertThat(rejected.verificationStatus()).isEqualTo(VerificationStatus.REJECTED);
+        assertThat(rejected.severity()).isEqualTo(FindingSeverity.INFO);
+        assertThat(rejected.reasoningSummary()).contains("Hallucination");
     }
 
     @Test

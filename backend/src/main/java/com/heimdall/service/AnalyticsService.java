@@ -116,8 +116,17 @@ public class AnalyticsService {
         long failed = jobs.stream().filter(j -> j.getStatus() == JobStatus.FAILED).count();
 
         double avgDuration = jobs.stream()
-                .filter(j -> j.getCreatedAt() != null && j.getCompletedAt() != null)
-                .mapToLong(j -> Duration.between(j.getCreatedAt(), j.getCompletedAt()).toMillis())
+                .filter(j -> j.getCompletedAt() != null && j.getUpdatedAt() != null)
+                .mapToLong(j -> {
+                    var start = j.getCreatedAt();
+                    var end = j.getCompletedAt();
+                    if (start == null || end == null) {
+                        return 0L;
+                    }
+                    long diff = Math.max(0L, Duration.between(start, end).toMillis());
+                    // Cap at 5 minutes (300,000 ms) to filter out jobs left running overnight during dev
+                    return Math.min(diff, 300_000L);
+                })
                 .average()
                 .orElse(0.0);
 
@@ -144,17 +153,28 @@ public class AnalyticsService {
             history.add(new AnalyticsSummaryDto.DailyActivity(dateStr, dailyJobs, dailyFindings));
         }
 
+        Set<UUID> verifiedFindingIds = verifications.stream()
+                .filter(v -> v.getFinding() != null && v.getFinding().getId() != null)
+                .map(v -> v.getFinding().getId())
+                .collect(Collectors.toSet());
+
         long totalFindings = Math.max(findings.size(), verifications.size());
         long verifiedFindings = verifications.stream()
                 .filter(v -> v.getStatus() == VerificationStatus.VERIFIED)
                 .count();
-        long rejectedFindings = verifications.stream()
+        long rejectedFromVerifications = verifications.stream()
                 .filter(v -> v.getStatus() == VerificationStatus.REJECTED)
                 .count();
+        long rejectedWithoutVerification = findings.stream()
+                .filter(f -> !verifiedFindingIds.contains(f.getId()))
+                .filter(f -> f.getVerificationStatus() == VerificationStatus.REJECTED)
+                .count();
+        long rejectedFindings = rejectedFromVerifications + rejectedWithoutVerification;
         long unverifiedFromVerifications = verifications.stream()
                 .filter(v -> v.getStatus() == VerificationStatus.UNVERIFIED)
                 .count();
-        long unverifiedFindings = unverifiedFromVerifications + Math.max(0L, totalFindings - verifications.size());
+        long unverifiedWithoutVerification = Math.max(0L, totalFindings - verifications.size() - rejectedWithoutVerification);
+        long unverifiedFindings = unverifiedFromVerifications + unverifiedWithoutVerification;
         double hallucinationRate = totalFindings > 0 ? (rejectedFindings * 100.0) / totalFindings : 0.0;
 
         Map<String, AnalyticsSummaryDto.AgentPerformanceMetrics> agentPerformance = executions.stream()

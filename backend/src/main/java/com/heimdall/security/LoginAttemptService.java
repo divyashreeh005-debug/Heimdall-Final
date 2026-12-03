@@ -17,7 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class LoginAttemptService {
 
     static final int MAX_FAILURES = 5;
-    static final Duration WINDOW = Duration.ofMinutes(15);
+    static final Duration WINDOW = Duration.ofMinutes(5);
     private static final int CLEANUP_THRESHOLD = 10_000;
 
     private record Entry(int failures, Instant windowStart) {}
@@ -38,7 +38,7 @@ public class LoginAttemptService {
         }
         if (entry.failures() >= MAX_FAILURES) {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
-                    "Too many failed sign-in attempts. Please wait 15 minutes and try again.");
+                    "Too many failed sign-in attempts. Please wait 5 minutes and try again.");
         }
     }
 

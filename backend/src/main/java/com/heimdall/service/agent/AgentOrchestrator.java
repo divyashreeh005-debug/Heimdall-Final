@@ -1,6 +1,8 @@
 package com.heimdall.service.agent;
 
 import com.heimdall.common.AgentExecutionStatus;
+import com.heimdall.common.AgentType;
+import com.heimdall.common.ContextFileStatus;
 import com.heimdall.config.HeimdallProperties;
 import com.heimdall.persistence.entity.AgentExecutionEntity;
 import com.heimdall.persistence.entity.ContextFileEntryEntity;
@@ -114,13 +116,15 @@ public class AgentOrchestrator {
             );
         }
 
-        AgentInput agentInput = buildAgentInput(job, context);
+        AgentInput defaultInput = buildAgentInput(job, context, null);
+        AgentInput impactInput = buildAgentInput(job, context, AgentType.IMPACT);
         Duration timeout = Duration.ofSeconds(properties.getAgent().getTimeoutSeconds());
 
         List<CompletableFuture<AgentResult>> agentFutures = new ArrayList<>();
 
         for (ReviewAgent agent : agentsToRun) {
-            agentFutures.add(executeAgentSafely(job, agent, agentInput, timeout));
+            AgentInput inputForAgent = agent.getAgentType() == AgentType.IMPACT ? impactInput : defaultInput;
+            agentFutures.add(executeAgentSafely(job, agent, inputForAgent, timeout));
         }
 
         return CompletableFuture.allOf(agentFutures.toArray(new CompletableFuture[0]))
@@ -222,10 +226,15 @@ public class AgentOrchestrator {
                 });
     }
 
-    private AgentInput buildAgentInput(ReviewJobEntity job, PullRequestContextEntity context) {
+    private AgentInput buildAgentInput(ReviewJobEntity job, PullRequestContextEntity context, AgentType targetAgent) {
+        boolean includeRepoContext = targetAgent == AgentType.IMPACT;
         List<AgentContextFile> contextFiles = new ArrayList<>();
         if (context != null && context.getFileEntries() != null) {
             for (ContextFileEntryEntity entry : context.getFileEntries()) {
+                boolean isRepoContext = entry.getStatus() == ContextFileStatus.REPOSITORY_CONTEXT;
+                if (isRepoContext && !includeRepoContext) {
+                    continue;
+                }
                 contextFiles.add(new AgentContextFile(
                         entry.getFilePath(),
                         entry.getChangeType(),
@@ -234,7 +243,9 @@ public class AgentOrchestrator {
                         entry.getRetrievedLineRanges(),
                         entry.getSourceContent(),
                         entry.getPatchSnippet(),
-                        entry.getByteSize()
+                        entry.getByteSize(),
+                        isRepoContext,
+                        isRepoContext ? entry.getStatusDetail() : null
                 ));
             }
         }

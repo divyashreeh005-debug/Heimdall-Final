@@ -7,6 +7,7 @@ import type { ReviewJob } from "../api/types";
 
 vi.mock("../api/client", () => ({
   connectGitHub: vi.fn(),
+  disconnectGitHubInstallation: vi.fn(),
   fetchGitHubInstallations: vi.fn(),
   fetchInstallationRepositories: vi.fn(),
   fetchPullRequests: vi.fn(),
@@ -64,5 +65,19 @@ describe("GitHubWorkspacePage", () => {
       selectedFiles: ["src/Request.java"],
     })));
     navigateSpy.mockRestore();
+  });
+
+  it("disconnects the active installation when Disconnect is clicked", async () => {
+    vi.mocked(api.disconnectGitHubInstallation).mockResolvedValueOnce(undefined);
+    vi.mocked(api.fetchGitHubInstallations)
+      .mockResolvedValueOnce(installations)
+      .mockResolvedValueOnce([]);
+    renderPage();
+
+    const disconnectBtn = await screen.findByRole("button", { name: "Disconnect" });
+    fireEvent.click(disconnectBtn);
+
+    await waitFor(() => expect(api.disconnectGitHubInstallation).toHaveBeenCalledWith(41));
+    expect(await screen.findByText(/GitHub installation disconnected/i)).toBeInTheDocument();
   });
 });

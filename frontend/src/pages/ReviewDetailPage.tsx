@@ -260,6 +260,7 @@ export function ReviewDetailPage() {
   };
 
   const filteredFindings = (result?.findings || []).filter((f: ReviewFinding) => {
+    if (severityFilter !== "INFO" && f.severity === "INFO") return false;
     if (severityFilter !== "ALL" && f.severity !== severityFilter) return false;
     if (agentFilter !== "ALL" && f.agentType !== agentFilter) return false;
     if (fileFilter !== "ALL" && f.filePath !== fileFilter) return false;

@@ -41,7 +41,7 @@ class GitHubApiClientTest {
         properties.getGithub().setMaxDiffBytes(100);
         properties.getGithub().setMaxRetries(1);
 
-        apiClient = new GitHubApiClient(builder, jwtGenerator, properties, new ObjectMapper());
+        apiClient = new GitHubApiClient(builder.build(), jwtGenerator, properties, new ObjectMapper());
     }
 
     @Test
@@ -142,6 +142,35 @@ class GitHubApiClientTest {
                 .isInstanceOf(GitHubRateLimitException.class)
                 .hasMessageContaining("rate limit reached")
                 .matches(ex -> ((GitHubRateLimitException) ex).getResetTimestampEpochSeconds() == 1767225600L);
+
+        mockServer.verify();
+    }
+
+    @Test
+    void fetchesRepositoryTreeExcludingDirectories() {
+        mockServer.expect(requestTo("https://api.github.test/app/installations/12345/access_tokens"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"token\": \"ghs_tok\", \"expires_at\": \"2099-01-01T00:00:00Z\"}", MediaType.APPLICATION_JSON));
+
+        mockServer.expect(requestTo("https://api.github.test/repos/owner/repo/git/trees/head123?recursive=1"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer ghs_tok"))
+                .andRespond(withSuccess("""
+                        {
+                          "sha": "head123",
+                          "tree": [
+                            { "path": "src", "type": "tree" },
+                            { "path": "src/main.py", "type": "blob" },
+                            { "path": "src/utils.py", "type": "blob" }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        var nodes = apiClient.getRepositoryTree("owner", "repo", "head123", 12345L);
+
+        assertThat(nodes).hasSize(2);
+        assertThat(nodes.get(0).path("path").asText()).isEqualTo("src/main.py");
+        assertThat(nodes.get(1).path("path").asText()).isEqualTo("src/utils.py");
 
         mockServer.verify();
     }

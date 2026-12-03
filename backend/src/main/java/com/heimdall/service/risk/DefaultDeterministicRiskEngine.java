@@ -233,7 +233,7 @@ public class DefaultDeterministicRiskEngine implements DeterministicRiskEngine {
             decision = RiskDecision.BLOCK;
         } else if (hasReviewCondition) {
             decision = RiskDecision.REVIEW;
-        } else if (job.getStatus() == JobStatus.COMPLETED && !missingRequiredAgents && !hasFailedExecutions) {
+        } else if (!missingRequiredAgents && !hasFailedExecutions && (job.getStatus() == JobStatus.COMPLETED || findings.isEmpty())) {
             decision = RiskDecision.MERGE;
             appliedRules.add(RiskAssessmentRule.RULE_MERGE_CLEAN_VERIFIED);
             reasons.add("All required review agents completed successfully, context is complete, and no blocking or unverified issues were detected. Merge permitted under policy.");

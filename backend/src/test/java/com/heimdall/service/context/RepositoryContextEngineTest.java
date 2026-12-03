@@ -148,4 +148,117 @@ class RepositoryContextEngineTest {
         assertThat(hugeEntry.getStatus()).isEqualTo(ContextFileStatus.EXCLUDED_TOO_LARGE);
         assertThat(hugeEntry.getSourceContent()).isNull();
     }
+
+    @Test
+    void assemblesRepositoryWideContextForCodeFilesWithoutDuplicatingPrFiles() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        List<GitHubPullRequestFile> files = List.of(
+                new GitHubPullRequestFile("s1", "utils.py", null, "modified", 1, 0, 1, "@@ -1 +1 @@\n+def query(): pass\n", null, null)
+        );
+
+        when(gitHubApiClient.getPullRequestFiles(eq("acme"), eq("repo"), eq(5), eq(100L)))
+                .thenReturn(files);
+        when(gitHubApiClient.getFileContentAtCommit(eq("acme"), eq("repo"), eq("utils.py"), eq("head123"), eq(100L)))
+                .thenReturn("def query():\n    pass\n");
+
+        var treeNodes = List.of(
+                mapper.readTree("{\"path\": \"utils.py\", \"type\": \"blob\"}"),
+                mapper.readTree("{\"path\": \"main.py\", \"type\": \"blob\"}"),
+                mapper.readTree("{\"path\": \"sibling.py\", \"type\": \"blob\"}"),
+                mapper.readTree("{\"path\": \"other/unrelated.py\", \"type\": \"blob\"}"),
+                mapper.readTree("{\"path\": \"README.md\", \"type\": \"blob\"}")
+        );
+        when(gitHubApiClient.getRepositoryTree(eq("acme"), eq("repo"), eq("head123"), eq(100L)))
+                .thenReturn(treeNodes);
+        when(gitHubApiClient.getFileContentAtCommit(eq("acme"), eq("repo"), eq("main.py"), eq("head123"), eq(100L)))
+                .thenReturn("from utils import query\nquery()\n");
+        when(gitHubApiClient.getFileContentAtCommit(eq("acme"), eq("repo"), eq("sibling.py"), eq("head123"), eq(100L)))
+                .thenReturn("def sibling_helper(): pass\n");
+        when(gitHubApiClient.getFileContentAtCommit(eq("acme"), eq("repo"), eq("other/unrelated.py"), eq("head123"), eq(100L)))
+                .thenReturn("print('hello world')\n");
+
+        PullRequestContextEntity context = engine.assembleContext(job);
+
+        assertThat(context.getTotalFilesChanged()).isEqualTo(1);
+        assertThat(context.getRetrievedFilesCount()).isEqualTo(3);
+        assertThat(context.getFileEntries()).hasSize(3);
+
+        var importerEntry = context.getFileEntries().stream()
+                .filter(e -> e.getFilePath().equals("main.py")).findFirst().orElseThrow();
+        assertThat(importerEntry.getStatus()).isEqualTo(ContextFileStatus.REPOSITORY_CONTEXT);
+        assertThat(importerEntry.getStatusDetail()).contains("import tracing");
+        assertThat(importerEntry.getSourceContent()).contains("from utils import query");
+        assertThat(importerEntry.getRetrievedLineRanges()).isEqualTo("1-2");
+
+        var siblingEntry = context.getFileEntries().stream()
+                .filter(e -> e.getFilePath().equals("sibling.py")).findFirst().orElseThrow();
+        assertThat(siblingEntry.getStatus()).isEqualTo(ContextFileStatus.REPOSITORY_CONTEXT);
+        assertThat(siblingEntry.getStatusDetail()).contains("directory sibling fallback");
+        assertThat(siblingEntry.getSourceContent()).contains("def sibling_helper");
+    }
+
+    @Test
+    void capturesBidirectionalCalleesAndSamePackageJavaCallersInMediumRepo() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        List<GitHubPullRequestFile> files = List.of(
+                new GitHubPullRequestFile(
+                        "s1",
+                        "src/main/java/com/acme/OrderController.java",
+                        null,
+                        "modified",
+                        1,
+                        1,
+                        2,
+                        "@@ -5,1 +5,1 @@\n-public void submitOrder(String id) {}\n+public void submitOrder(String id, boolean urgent) {}\n",
+                        null,
+                        null
+                )
+        );
+
+        String controllerSource = """
+                package com.acme;
+                import com.acme.billing.BillingClient;
+                public class OrderController {
+                    private BillingClient billing;
+                    public void submitOrder(String id, boolean urgent) { billing.charge(id); }
+                }
+                """;
+
+        when(gitHubApiClient.getPullRequestFiles(eq("acme"), eq("repo"), eq(5), eq(100L)))
+                .thenReturn(files);
+        when(gitHubApiClient.getFileContentAtCommit(eq("acme"), eq("repo"), eq("src/main/java/com/acme/OrderController.java"), eq("head123"), eq(100L)))
+                .thenReturn(controllerSource);
+
+        var treeNodes = List.of(
+                mapper.readTree("{\"path\": \"src/main/java/com/acme/OrderController.java\", \"type\": \"blob\"}"),
+                mapper.readTree("{\"path\": \"src/main/java/com/acme/billing/BillingClient.java\", \"type\": \"blob\"}"),
+                mapper.readTree("{\"path\": \"src/main/java/com/acme/CheckoutFlow.java\", \"type\": \"blob\"}"),
+                mapper.readTree("{\"path\": \"node_modules/fake/BillingClient.js\", \"type\": \"blob\"}")
+        );
+        when(gitHubApiClient.getRepositoryTree(eq("acme"), eq("repo"), eq("head123"), eq(100L)))
+                .thenReturn(treeNodes);
+        when(gitHubApiClient.getFileContentAtCommit(eq("acme"), eq("repo"), eq("src/main/java/com/acme/billing/BillingClient.java"), eq("head123"), eq(100L)))
+                .thenReturn("package com.acme.billing;\npublic class BillingClient { public void charge(String id) {} }\n");
+        when(gitHubApiClient.getFileContentAtCommit(eq("acme"), eq("repo"), eq("src/main/java/com/acme/CheckoutFlow.java"), eq("head123"), eq(100L)))
+                .thenReturn("package com.acme;\npublic class CheckoutFlow { void run(OrderController c) { c.submitOrder(\"1\"); } }\n");
+
+        PullRequestContextEntity context = engine.assembleContext(job);
+
+        var callee = context.getFileEntries().stream()
+                .filter(e -> e.getFilePath().equals("src/main/java/com/acme/billing/BillingClient.java"))
+                .findFirst().orElseThrow();
+        assertThat(callee.getStatus()).isEqualTo(ContextFileStatus.REPOSITORY_CONTEXT);
+        assertThat(callee.getStatusDetail()).contains("callee");
+
+        var samePackageCaller = context.getFileEntries().stream()
+                .filter(e -> e.getFilePath().equals("src/main/java/com/acme/CheckoutFlow.java"))
+                .findFirst().orElseThrow();
+        assertThat(samePackageCaller.getStatus()).isEqualTo(ContextFileStatus.REPOSITORY_CONTEXT);
+        assertThat(samePackageCaller.getStatusDetail()).contains("same-package caller");
+        assertThat(samePackageCaller.getStatusDetail()).contains("submitOrder");
+
+        verify(gitHubApiClient, never()).getFileContentAtCommit(
+                anyString(), anyString(), eq("node_modules/fake/BillingClient.js"), anyString(), anyLong()
+        );
+    }
 }

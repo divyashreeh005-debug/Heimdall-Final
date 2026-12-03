@@ -34,13 +34,33 @@ export function resetCsrfToken(): void {
   csrfToken = null;
 }
 
-export async function fetchCsrfToken(): Promise<string> {
+export async function refreshCsrfToken(): Promise<string> {
+  // Force a fresh fetch, ignoring any cached token
   const res = await fetch("/api/v1/auth/csrf", { credentials: "include" });
   if (!res.ok) {
     throw new ApiClientError("Failed to fetch CSRF token", res.status);
   }
-  csrfToken = await res.text();
-  return csrfToken;
+  const newToken = await res.text();
+  csrfToken = newToken;
+  return newToken;
+}
+
+export async function fetchCsrfToken(): Promise<string> {
+  return refreshCsrfToken();
+}
+
+function buildRequestHeaders(
+  baseHeaders: HeadersInit | undefined,
+  body: BodyInit | null | undefined
+): Headers {
+  const headers = new Headers(baseHeaders);
+  if (csrfToken) {
+    headers.set("X-XSRF-TOKEN", csrfToken);
+  }
+  if (body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return headers;
 }
 
 // ============================================================================
@@ -58,19 +78,11 @@ export async function apiRequest<T = unknown>(
     await fetchCsrfToken();
   }
 
-  const headers = new Headers(options.headers);
-  if (csrfToken) {
-    headers.set("X-XSRF-TOKEN", csrfToken);
-  }
-  if (options.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
   let response: Response;
   try {
     response = await fetch(`/api/v1${endpoint}`, {
       ...options,
-      headers,
+      headers: buildRequestHeaders(options.headers, options.body),
       credentials: "include",
     });
   } catch {
@@ -79,21 +91,20 @@ export async function apiRequest<T = unknown>(
     });
   }
 
-  if (
-    response.status === 403 ||
-    (response.status === 401 && endpoint === "/auth/login")
-  ) {
-    await fetchCsrfToken();
-    const retryHeaders = new Headers(options.headers);
-    if (csrfToken) retryHeaders.set("X-XSRF-TOKEN", csrfToken);
-    if (options.body && !retryHeaders.has("Content-Type")) {
-      retryHeaders.set("Content-Type", "application/json");
+  // On 403 for state-changing requests, refresh CSRF token once and retry
+  if (response.status === 403 && isStateChanging) {
+    await refreshCsrfToken();
+    try {
+      response = await fetch(`/api/v1${endpoint}`, {
+        ...options,
+        headers: buildRequestHeaders(options.headers, options.body),
+        credentials: "include",
+      });
+    } catch {
+      throw new ApiClientError("Unable to reach the HEIMDALL backend.", 0, {
+        code: "NETWORK_ERROR",
+      });
     }
-    response = await fetch(`/api/v1${endpoint}`, {
-      ...options,
-      headers: retryHeaders,
-      credentials: "include",
-    });
   }
 
   if (
@@ -221,6 +232,14 @@ export function retryReviewJob(jobId: string): Promise<ReviewJob> {
 
 export function connectGitHub(): Promise<ConnectGitHubResponse> {
   return apiRequest<ConnectGitHubResponse>("/auth/github/connect");
+}
+
+export function disconnectGitHubInstallation(
+  installationId: number
+): Promise<void> {
+  return apiRequest<void>(`/auth/installations/${installationId}`, {
+    method: "DELETE",
+  });
 }
 
 export function fetchGitHubInstallations(): Promise<GitHubInstallation[]> {

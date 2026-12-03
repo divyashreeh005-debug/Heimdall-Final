@@ -2,23 +2,122 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  color-scheme: dark;
-  font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+@layer base {
+  :root {
+    color-scheme: light;
+    font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  :root.dark {
+    color-scheme: dark;
+  }
+
+  html {
+    min-width: 320px;
+  }
+
+  body {
+    @apply m-0 min-h-screen bg-slate-50 text-slate-900 dark:bg-[#080d14] dark:text-slate-100;
+  }
 }
 
-html { min-width: 320px; background: #080d14; }
-body { margin: 0; min-height: 100vh; background: #080d14; }
-#root { min-height: 100vh; }
+#root {
+  min-height: 100vh;
+}
 
-button, a { -webkit-tap-highlight-color: transparent; }
-:focus-visible { outline: 2px solid #58c8b5; outline-offset: 3px; }
-::selection { background: rgba(88, 200, 181, 0.25); color: #f8fafc; }
+/* Light-mode surface and contrast overrides for custom dark ink-* classes */
+html:not(.dark) .bg-ink-950 {
+  background-color: #f8fafc;
+}
+html:not(.dark) .bg-ink-950\/60 {
+  background-color: rgba(241, 245, 249, 0.9);
+}
+html:not(.dark) .bg-ink-900 {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+}
+html:not(.dark) .bg-ink-900\/70 {
+  background-color: rgba(255, 255, 255, 0.9);
+}
+html:not(.dark) .bg-ink-800 {
+  background-color: #f1f5f9;
+}
+html:not(.dark) .bg-ink-800\/80 {
+  background-color: rgba(241, 245, 249, 0.95);
+}
+html:not(.dark) .border-slate-800 {
+  border-color: #e2e8f0;
+}
+html:not(.dark) .border-slate-700 {
+  border-color: #cbd5e1;
+}
+html:not(.dark) .border-slate-600 {
+  border-color: #94a3b8;
+}
+html:not(.dark) .divide-slate-800 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #e2e8f0;
+}
+html:not(.dark) .text-white {
+  color: #0f172a;
+}
+html:not(.dark) .text-slate-100 {
+  color: #1e293b;
+}
+html:not(.dark) .text-slate-200 {
+  color: #334155;
+}
+html:not(.dark) .text-slate-300 {
+  color: #334155;
+}
+html:not(.dark) .text-slate-400 {
+  color: #475569;
+}
+html:not(.dark) .text-amber-300 {
+  color: #b45309;
+}
+html:not(.dark) .text-accent {
+  color: #0f766e;
+}
+html:not(.dark) .bg-emerald-950\/20 {
+  background-color: #ecfdf5;
+}
+html:not(.dark) .bg-amber-950\/20 {
+  background-color: #fffbeb;
+}
+html:not(.dark) .bg-rose-950\/20 {
+  background-color: #fff1f2;
+}
+html:not(.dark) .bg-teal-950\/20 {
+  background-color: #f0fdfa;
+}
+html:not(.dark) .bg-cyan-950\/20 {
+  background-color: #ecfeff;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+:focus-visible {
+  outline: 2px solid #58c8b5;
+  outline-offset: 3px;
+}
+::selection {
+  background: rgba(88, 200, 181, 0.25);
+  color: #f8fafc;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

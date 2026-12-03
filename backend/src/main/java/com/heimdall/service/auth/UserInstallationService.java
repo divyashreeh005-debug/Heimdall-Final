@@ -55,8 +55,17 @@ public class UserInstallationService {
                 .map(node -> node.path("id").asLong(-1))
                 .filter(id -> id > 0)
                 .findFirst()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED,
                         "No active installation of this GitHub App for the authenticated user"));
+    }
+
+    public String getInstallAppUrl(String state) {
+        String appSlug = properties.getGithub().getAppSlug();
+        if (appSlug == null || appSlug.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "GitHub App slug must be configured");
+        }
+        return "https://github.com/apps/" + appSlug + "/installations/new?state="
+                + java.net.URLEncoder.encode(state, StandardCharsets.UTF_8);
     }
 
     @Transactional
@@ -94,9 +103,11 @@ public class UserInstallationService {
         String state = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         stateService.create(userId, sha256(state), Instant.now().plusSeconds(600));
 
+        // GitHub OAuth uses prompt=select_account (not prompt=consent) to force the account chooser
         String installUrl = "https://github.com/login/oauth/authorize?client_id=" + github.getClientId()
                 + "&state=" + java.net.URLEncoder.encode(state, StandardCharsets.UTF_8)
-                + "&redirect_uri=" + java.net.URLEncoder.encode(github.getSetupCallbackUrl(), StandardCharsets.UTF_8);
+                + "&redirect_uri=" + java.net.URLEncoder.encode(github.getSetupCallbackUrl(), StandardCharsets.UTF_8)
+                + "&prompt=select_account";
 
         return new AuthDtos.ConnectGitHubResponse(installUrl, state);
     }
@@ -147,6 +158,14 @@ public class UserInstallationService {
         String accountType = account.path("type").asText("User");
         String targetType = appInstallation.path("target_type").asText("User");
         String selection = appInstallation.path("repository_selection").asText("all");
+        boolean claimedByAnotherUser = installationRepository.findByInstallationId(request.installationId()).stream()
+                .anyMatch(existing -> "ACTIVE".equals(existing.getStatus())
+                        && existing.getUser() != null
+                        && !existing.getUser().getId().equals(actingUserId));
+        if ("User".equalsIgnoreCase(accountType) && claimedByAnotherUser) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This personal GitHub account is already linked to another HEIMDALL user.");
+        }
         UserGitHubInstallationEntity link = installationRepository
                 .findByUserIdAndInstallationId(user.getId(), request.installationId())
                 .orElseGet(() -> new UserGitHubInstallationEntity(user, request.installationId(), login,

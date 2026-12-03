@@ -47,6 +47,7 @@ public class GitHubApiClient {
                 }
         }
 
+        @org.springframework.beans.factory.annotation.Autowired
         public GitHubApiClient(
                         RestClient.Builder restClientBuilder,
                         GitHubJwtGenerator jwtGenerator,
@@ -57,6 +58,17 @@ public class GitHubApiClient {
                 requestFactory.setConnectTimeout(10_000);
                 requestFactory.setReadTimeout(10_000);
                 this.restClient = restClientBuilder.requestFactory(requestFactory).build();
+                this.jwtGenerator = jwtGenerator;
+                this.properties = properties;
+                this.objectMapper = objectMapper;
+        }
+
+        GitHubApiClient(
+                        RestClient restClient,
+                        GitHubJwtGenerator jwtGenerator,
+                        HeimdallProperties properties,
+                        ObjectMapper objectMapper) {
+                this.restClient = restClient;
                 this.jwtGenerator = jwtGenerator;
                 this.properties = properties;
                 this.objectMapper = objectMapper;
@@ -496,6 +508,33 @@ public class GitHubApiClient {
                         }
                 }
                 return allFiles;
+        }
+
+        // =========================================================
+        // REPOSITORY TREE RETRIEVAL
+        // =========================================================
+
+        public List<JsonNode> getRepositoryTree(String owner, String repo, String branch, long installationId) {
+                validateRepositoryCoordinates(owner, repo);
+                String token = getInstallationToken(installationId);
+                String url = properties.getGithub().getApiBaseUrl() + "/repos/" + owner + "/" + repo
+                                + "/git/trees/" + branch + "?recursive=1";
+                log.info("Fetching repository tree for {}/{} at ref {}", owner, repo, branch);
+
+                JsonNode root = getJson(url, token, false, "repository tree");
+                JsonNode treeArray = root.path("tree");
+                if (!treeArray.isArray()) {
+                        log.warn("GitHub repository tree response for {}/{} had no tree array", owner, repo);
+                        return List.of();
+                }
+
+                List<JsonNode> entries = new ArrayList<>();
+                for (JsonNode node : treeArray) {
+                        if (!"tree".equals(node.path("type").asText())) {
+                                entries.add(node);
+                        }
+                }
+                return entries;
         }
 
         // =========================================================

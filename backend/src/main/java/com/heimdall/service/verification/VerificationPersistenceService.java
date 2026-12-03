@@ -74,7 +74,25 @@ public class VerificationPersistenceService {
         List<VerificationResult> results = new ArrayList<>(findingEntities.size());
 
         for (ReviewFindingEntity findingEntity : findingEntities) {
-            VerificationResult result = verificationGuard.verify(findingEntity, verificationContext);
+            VerificationResult result;
+            if (findingEntity.getVerificationStatus() == VerificationStatus.REJECTED) {
+                VerificationMethod method = resolveAgentRejectionMethod(findingEntity);
+                String reason = (findingEntity.getReasoningSummary() != null && !findingEntity.getReasoningSummary().isBlank())
+                        ? findingEntity.getReasoningSummary()
+                        : "Hallucination detected during agent grounding check.";
+                List<String> refs = findingEntity.getFilePath() != null
+                        ? List.of(findingEntity.getFilePath())
+                        : List.of();
+                result = VerificationResult.rejected(
+                        findingEntity.getId(),
+                        method,
+                        reason,
+                        refs,
+                        job.getHeadSha()
+                );
+            } else {
+                result = verificationGuard.verify(findingEntity, verificationContext);
+            }
             results.add(result);
 
             persistVerificationAndAudit(findingEntity, job, result);
@@ -88,6 +106,15 @@ public class VerificationPersistenceService {
                 results.stream().filter(r -> r.status() == VerificationStatus.REJECTED).count());
 
         return results;
+    }
+
+    private static VerificationMethod resolveAgentRejectionMethod(ReviewFindingEntity finding) {
+        String title = finding.getTitle() != null ? finding.getTitle().toLowerCase() : "";
+        String reasoning = finding.getReasoningSummary() != null ? finding.getReasoningSummary().toLowerCase() : "";
+        if (title.contains("hallucinated file") || reasoning.contains("file not found")) {
+            return VerificationMethod.REJECTED_FILE_NOT_FOUND;
+        }
+        return VerificationMethod.REJECTED_EVIDENCE_MISMATCH;
     }
 
     private void persistVerificationAndAudit(ReviewFindingEntity finding, ReviewJobEntity job, VerificationResult result) {

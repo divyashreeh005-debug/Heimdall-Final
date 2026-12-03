@@ -1,6 +1,7 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
-import { Activity, Cpu, GitPullRequest, History, Map, ShieldCheck, Scale, GitBranch } from "lucide-react";
+import { useTheme } from "../../context/ThemeContext";
+import { Activity, Cpu, GitPullRequest, History, Moon, ShieldCheck, Scale, GitBranch, Sun } from "lucide-react";
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   `group flex items-center gap-3 border-l-2 px-3 py-2.5 text-sm transition-colors ${
@@ -11,10 +12,11 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
 
 export function AppLayout() {
   const { user, signOut } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   async function handleSignOut() { await signOut(); navigate("/login", { replace: true }); }
   return (
-    <div className="min-h-screen bg-ink-950 text-slate-100 md:grid md:grid-cols-[15rem_minmax(0,1fr)]">
+    <div className="min-h-screen bg-white text-slate-900 dark:bg-ink-950 dark:text-slate-100 md:grid md:grid-cols-[15rem_minmax(0,1fr)]">
       <aside className="flex min-h-screen flex-col border-b border-slate-800 bg-ink-900 md:sticky md:top-0 md:h-screen md:border-b-0 md:border-r">
         <div className="border-b border-slate-800 px-5 py-6">
           <div className="flex items-center gap-3">
@@ -57,17 +59,6 @@ export function AppLayout() {
               <Cpu className="h-4 w-4" strokeWidth={1.8} />
               <span>Agent Performance</span>
             </NavLink>
-            <NavLink to="/" end className={linkClass}>
-              <Activity className="h-4 w-4" strokeWidth={1.8} />
-              <span>System status</span>
-            </NavLink>
-          </div>
-          <p className="mb-2 mt-8 px-3 font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">Project</p>
-          <div className="space-y-1">
-            <NavLink to="/roadmap" className={linkClass}>
-              <Map className="h-4 w-4" strokeWidth={1.8} />
-              <span>Development roadmap</span>
-            </NavLink>
           </div>
         </nav>
 
@@ -98,6 +89,15 @@ export function AppLayout() {
           <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-slate-500">Engineering workspace</p>
           <div className="flex items-center gap-4">
             <span className="hidden text-xs text-slate-400 sm:inline">{user?.email}</span>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+              title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-ink-800 text-slate-300 transition-colors hover:border-accent hover:text-white"
+            >
+              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
             <button onClick={handleSignOut} className="border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-accent hover:text-white">Sign out</button>
             <span className="border border-amber-700/50 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-amber-300">Pre-release</span>
           </div>

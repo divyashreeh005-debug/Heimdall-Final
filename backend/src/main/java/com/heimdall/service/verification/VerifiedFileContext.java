@@ -19,7 +19,8 @@ public record VerifiedFileContext(
         String exclusionReason
 ) {
     public static VerifiedFileContext from(ContextFileEntryEntity entity) {
-        boolean excluded = entity.getStatus() != ContextFileStatus.RETRIEVED;
+        boolean excluded = entity.getStatus() != ContextFileStatus.RETRIEVED
+                && entity.getStatus() != ContextFileStatus.REPOSITORY_CONTEXT;
         return new VerifiedFileContext(
                 entity.getFilePath(),
                 entity.getChangeType(),

@@ -233,6 +233,60 @@ class AgentOrchestratorTest {
         assertThat(anySaturated).isTrue();
     }
 
+    @Test
+    void scopesRepositoryContextFilesToImpactAgentOnly() {
+        var changedEntry = new com.heimdall.persistence.entity.ContextFileEntryEntity(
+                "utils.py", null, com.heimdall.common.ChangeType.MODIFIED, "Python"
+        );
+        changedEntry.setStatus(com.heimdall.common.ContextFileStatus.RETRIEVED);
+        changedEntry.setSourceContent("def query(): pass");
+
+        var repoEntry = new com.heimdall.persistence.entity.ContextFileEntryEntity(
+                "main.py", null, com.heimdall.common.ChangeType.UNKNOWN, "Python"
+        );
+        repoEntry.setStatus(com.heimdall.common.ContextFileStatus.REPOSITORY_CONTEXT);
+        repoEntry.setSourceContent("from utils import query\nquery()");
+
+        context.setFileEntries(List.of(changedEntry, repoEntry));
+
+        UUID bugExecId = UUID.randomUUID();
+        UUID impactExecId = UUID.randomUUID();
+        when(persistenceService.initializeExecution(job, "bug-agent", AgentType.BUG))
+                .thenReturn(mockExecution(bugExecId, "bug-agent", AgentType.BUG));
+        when(persistenceService.initializeExecution(job, "impact-agent", AgentType.IMPACT))
+                .thenReturn(mockExecution(impactExecId, "impact-agent", AgentType.IMPACT));
+
+        List<String> bugFiles = new ArrayList<>();
+        List<String> impactFiles = new ArrayList<>();
+
+        ReviewAgent bugAgent = new ReviewAgent() {
+            @Override public String getAgentId() { return "bug-agent"; }
+            @Override public AgentType getAgentType() { return AgentType.BUG; }
+            @Override public CompletableFuture<AgentResult> execute(AgentInput input) {
+                input.contextFiles().forEach(f -> bugFiles.add(f.filePath()));
+                return CompletableFuture.completedFuture(
+                        AgentResult.success(bugExecId, getAgentId(), getAgentType(), Instant.now(), Instant.now(), List.of())
+                );
+            }
+        };
+        ReviewAgent impactAgent = new ReviewAgent() {
+            @Override public String getAgentId() { return "impact-agent"; }
+            @Override public AgentType getAgentType() { return AgentType.IMPACT; }
+            @Override public CompletableFuture<AgentResult> execute(AgentInput input) {
+                input.contextFiles().forEach(f -> impactFiles.add(f.filePath()));
+                return CompletableFuture.completedFuture(
+                        AgentResult.success(impactExecId, getAgentId(), getAgentType(), Instant.now(), Instant.now(), List.of())
+                );
+            }
+        };
+
+        AgentOrchestrator orchestrator = new AgentOrchestrator(List.of(bugAgent, impactAgent), persistenceService, properties);
+        orchestrator.orchestrate(job, context);
+
+        assertThat(bugFiles).containsExactly("utils.py");
+        assertThat(impactFiles).containsExactlyInAnyOrder("utils.py", "main.py");
+    }
+
     private static class DeterministicStubAgent implements ReviewAgent {
         private final String agentId;
         private final AgentType agentType;

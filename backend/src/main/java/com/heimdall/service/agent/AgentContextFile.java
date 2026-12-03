@@ -11,8 +11,37 @@ public record AgentContextFile(
         String retrievedLineRanges,
         String sourceContent,
         String patchSnippet,
-        int byteSize
+        int byteSize,
+        boolean repositoryContext,
+        String contextRelation
 ) {
+    public AgentContextFile(
+            String filePath,
+            ChangeType changeType,
+            String language,
+            String changedLineRanges,
+            String retrievedLineRanges,
+            String sourceContent,
+            String patchSnippet,
+            int byteSize
+    ) {
+        this(filePath, changeType, language, changedLineRanges, retrievedLineRanges, sourceContent, patchSnippet, byteSize, false, null);
+    }
+
+    public AgentContextFile(
+            String filePath,
+            ChangeType changeType,
+            String language,
+            String changedLineRanges,
+            String retrievedLineRanges,
+            String sourceContent,
+            String patchSnippet,
+            int byteSize,
+            boolean repositoryContext
+    ) {
+        this(filePath, changeType, language, changedLineRanges, retrievedLineRanges, sourceContent, patchSnippet, byteSize, repositoryContext, null);
+    }
+
     public AgentContextFile {
         Objects.requireNonNull(filePath, "filePath must not be null");
         if (changeType == null) {

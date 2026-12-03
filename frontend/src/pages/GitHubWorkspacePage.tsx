@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useRef } from "react";
-import { connectGitHub, fetchGitHubInstallations, fetchInstallationRepositories, fetchPullRequests, fetchPullRequestFiles, startReview, type GitHubInstallation, type GitHubRepository, type GitHubPullRequest, type GitHubPullRequestFile } from "../api/client";
+import { connectGitHub, disconnectGitHubInstallation, fetchGitHubInstallations, fetchInstallationRepositories, fetchPullRequests, fetchPullRequestFiles, startReview, type GitHubInstallation, type GitHubRepository, type GitHubPullRequest, type GitHubPullRequestFile } from "../api/client";
 import { useNavigate } from "react-router-dom";
 
 const GITHUB_CALLBACK_ERRORS: Record<string, string> = {
@@ -7,6 +7,7 @@ const GITHUB_CALLBACK_ERRORS: Record<string, string> = {
   invalid_state: "The connection request expired or was already used. Select Connect GitHub to start again.",
   session_expired: "Your HEIMDALL session ended while connecting. Select Connect GitHub to try again.",
   access_denied: "The GitHub account you authorized cannot access that installation.",
+  already_linked: "That personal GitHub account is already connected to another HEIMDALL user. Click Connect GitHub and switch to a different GitHub account.",
   missing_parameters: "GitHub did not return everything needed to finish connecting. Confirm that user authorization during installation is enabled on the GitHub App, then try again.",
   not_configured: "GitHub App credentials are not fully configured on the server.",
   unsupported_action: "GitHub returned an installation action HEIMDALL does not support.",
@@ -29,12 +30,14 @@ export function GitHubWorkspacePage() {
   const navigate = useNavigate();
   const [owner, repoName] = useMemo(() => repository?.fullName.split("/") ?? ["", ""], [repository]);
 
-  async function loadInstallations() {
+  async function loadInstallations(preserveSelection = true) {
     setBusy(true); setError("");
     try {
       const rows = await fetchGitHubInstallations();
       setInstallations(rows);
-      if (!installationId && rows.length) setInstallationId(rows[0].id);
+      if (!preserveSelection || !installationId || !rows.some(r => r.id === installationId)) {
+        setInstallationId(rows.length ? rows[0].id : null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to load GitHub installations");
     } finally {
@@ -118,6 +121,26 @@ export function GitHubWorkspacePage() {
     }
   }
 
+  async function handleDisconnect() {
+    if (!installationId) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await disconnectGitHubInstallation(installationId);
+      setInstallationId(null);
+      setRepositories([]);
+      setRepository(null);
+      setPullRequests([]);
+      setPullRequest(null);
+      setFiles([]);
+      setSelected([]);
+      await loadInstallations(false);
+      setNotice("GitHub installation disconnected. Select Connect GitHub to link another GitHub account.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to disconnect GitHub installation");
+      setBusy(false);
+    }
+  }
+
   async function handleReview() {
     if (!repository || !pullRequest || !installationId || selected.length === 0) return;
     setBusy(true); setError("");
@@ -164,7 +187,19 @@ export function GitHubWorkspacePage() {
           <option value="">Select installation</option>
           {installations.map(i => <option key={i.id} value={i.id}>{i.accountLogin} ({i.accountType})</option>)}
         </select>
-        <p className="mt-2 text-xs text-slate-500">{installations.length} connected installation(s)</p>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <p className="text-xs text-slate-500">{installations.length} connected installation(s)</p>
+          {installationId && (
+            <button
+              type="button"
+              onClick={() => void handleDisconnect()}
+              disabled={busy}
+              className="text-xs text-rose-400 hover:text-rose-300 underline disabled:opacity-50"
+            >
+              Disconnect
+            </button>
+          )}
+        </div>
       </section>
       <section className="border border-slate-800 bg-ink-900 p-4">
         <h2 className="mb-3 text-sm font-semibold text-white">2. Repository</h2>

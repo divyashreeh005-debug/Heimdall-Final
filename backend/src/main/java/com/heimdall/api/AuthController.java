@@ -166,9 +166,19 @@ public class AuthController {
             HeimdallUserPrincipal principal = authorizationService.getCurrentPrincipal();
             // Exchange code for user token and discover installation if not provided.
             String userToken = installationService.exchangeUserAuthorizationCode(code);
-            long effectiveInstallationId = (installationId != null && installationId > 0)
-                    ? installationId
-                    : installationService.findInstallationIdForApp(userToken);
+            long effectiveInstallationId;
+            if (installationId != null && installationId > 0) {
+                effectiveInstallationId = installationId;
+            } else {
+                try {
+                    effectiveInstallationId = installationService.findInstallationIdForApp(userToken);
+                } catch (org.springframework.web.server.ResponseStatusException missingInstallEx) {
+                    if (missingInstallEx.getStatusCode().value() == HttpStatus.PRECONDITION_REQUIRED.value()) {
+                        return new RedirectView(installationService.getInstallAppUrl(state));
+                    }
+                    throw missingInstallEx;
+                }
+            }
             // Build request DTO
             AuthDtos.InstallationCallbackRequest callbackRequest = new AuthDtos.InstallationCallbackRequest(
                     effectiveInstallationId, state, code);
@@ -194,6 +204,7 @@ public class AuthController {
             case 400 -> "invalid_state";
             case 401 -> "session_expired";
             case 403 -> "access_denied";
+            case 409 -> "already_linked";
             case 503 -> "not_configured";
             default -> "failed";
         };

@@ -166,4 +166,121 @@ class ImpactAgentTest {
         assertThat(result.errorMessage()).contains("DEADLINE_EXCEEDED");
         assertThat(result.findings()).isEmpty();
     }
+
+    @Test
+    void includesRepositoryWideContextInPromptAndGroundsCrossFileFindings() {
+        AgentContextFile changedFile = new AgentContextFile(
+                "utils.py",
+                ChangeType.MODIFIED,
+                "Python",
+                "1-2",
+                "1-2",
+                "def run_query(user_id):\n    return f\"SELECT * FROM users WHERE id = {user_id}\"\n",
+                "+ return f\"SELECT * FROM users WHERE id = {user_id}\"",
+                80,
+                false
+        );
+        AgentContextFile repoFile = new AgentContextFile(
+                "main.py",
+                ChangeType.UNKNOWN,
+                "Python",
+                null,
+                "1-3",
+                "   1 | from utils import run_query\n   2 | def handle(req):\n   3 |     return run_query(req.id)\n",
+                null,
+                90,
+                true
+        );
+
+        AgentInput input = createSampleInput(List.of(changedFile, repoFile));
+
+        String modelResponse = """
+                {
+                  "findings": [
+                    {
+                      "title": "Caller invokes modified unsafe query helper",
+                      "description": "main.py calls run_query with request input",
+                      "severity": "HIGH",
+                      "confidence": 0.90,
+                      "filePath": "main.py",
+                      "startLine": 3,
+                      "endLine": 3,
+                      "evidenceSnippet": "return run_query(req.id)",
+                      "reasoningSummary": "Cross-file caller propagates tainted input",
+                      "suggestedRemediation": "Pass parameterized query inputs"
+                    }
+                  ]
+                }
+                """;
+
+        org.mockito.ArgumentCaptor<String> userPromptCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(mockLlm.chatCompletion(anyString(), userPromptCaptor.capture()))
+                .thenReturn(CompletableFuture.completedFuture(modelResponse));
+
+        AgentResult result = agent.execute(input).join();
+
+        assertThat(userPromptCaptor.getValue()).contains("### Repository-Wide Context");
+        assertThat(userPromptCaptor.getValue()).contains("--- REPOSITORY FILE: main.py");
+        assertThat(result.status()).isEqualTo(AgentExecutionStatus.SUCCESS);
+        assertThat(result.findings()).hasSize(1);
+        assertThat(result.findings().get(0).filePath()).isEqualTo("main.py");
+    }
+
+    @Test
+    void enforcesPromptBudgetAndRetriesWithoutRepoContextOnContextOverflow() {
+        AgentContextFile changedFile = new AgentContextFile(
+                "utils.py",
+                ChangeType.MODIFIED,
+                "Python",
+                "1-2",
+                "1-2",
+                "def add(a):\n    return a\n",
+                "+ def add(a):",
+                25,
+                false
+        );
+        AgentContextFile repoFile = new AgentContextFile(
+                "caller.py",
+                ChangeType.UNKNOWN,
+                "Python",
+                null,
+                "1-2",
+                "   1 | from utils import add\n   2 | add(1, 2)\n",
+                null,
+                50,
+                true,
+                "Related caller"
+        );
+        AgentContextFile hugeRepoFile = new AgentContextFile(
+                "huge_caller.py",
+                ChangeType.UNKNOWN,
+                "Python",
+                null,
+                "1-500",
+                "x = 1\n".repeat(3500),
+                null,
+                21000,
+                true,
+                "Related caller"
+        );
+
+        AgentInput input = createSampleInput(List.of(changedFile, repoFile, hugeRepoFile));
+
+        org.mockito.ArgumentCaptor<String> userPromptCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(mockLlm.chatCompletion(anyString(), userPromptCaptor.capture()))
+                .thenReturn(CompletableFuture.failedFuture(new LlmException(
+                        "Inference server returned HTTP 400: {\"error\":{\"type\":\"exceed_context_size_error\",\"n_ctx\":8192}}")))
+                .thenReturn(CompletableFuture.completedFuture("{\"findings\": []}"));
+
+        AgentResult result = agent.execute(input).join();
+
+        assertThat(result.status()).isEqualTo(AgentExecutionStatus.SUCCESS);
+        assertThat(userPromptCaptor.getAllValues()).hasSize(2);
+        // First attempt included caller.py within budget but excluded hugeRepoFile over 16k chars
+        assertThat(userPromptCaptor.getAllValues().get(0)).contains("--- REPOSITORY FILE: caller.py");
+        assertThat(userPromptCaptor.getAllValues().get(0)).doesNotContain("--- REPOSITORY FILE: huge_caller.py");
+        // Retry attempt dropped repository-wide context completely
+        assertThat(userPromptCaptor.getAllValues().get(1)).doesNotContain("### Repository-Wide Context");
+        assertThat(userPromptCaptor.getAllValues().get(1)).contains("--- FILE: utils.py");
+    }
 }
