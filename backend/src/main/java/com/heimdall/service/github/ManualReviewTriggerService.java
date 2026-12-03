@@ -101,6 +101,18 @@ public class ManualReviewTriggerService {
                         request.prNumber(), title, author, baseRef, baseSha, headRef, headSha,
                         remotePr.path("state").asText("open"), htmlUrl)));
 
+        String selectedAgentsCsv = (request.selectedAgents() != null && !request.selectedAgents().isEmpty())
+                ? request.selectedAgents().stream()
+                        .filter(a -> a != null && !a.isBlank())
+                        .map(String::trim)
+                        .distinct()
+                        .collect(Collectors.joining(","))
+                : null;
+        if (selectedAgentsCsv != null && selectedAgentsCsv.isBlank()) {
+            selectedAgentsCsv = null;
+        }
+
+        final String finalSelectedAgents = selectedAgentsCsv;
         ReviewJobEntity job = reviewJobRepository.findByRepositoryAndPrNumberAndHeadSha(repository, request.prNumber(), headSha)
                 .orElseGet(() -> {
                     String deliveryId = "manual-" + UUID.randomUUID();
@@ -110,6 +122,7 @@ public class ManualReviewTriggerService {
                             headSha, baseSha, "manual.trigger", delivery);
                     created.setRequestedByUserId(principal.getUserId());
                     created.setSelectedFiles(selected);
+                    created.setSelectedAgents(finalSelectedAgents);
                     return reviewJobRepository.save(created);
                 });
 
@@ -119,6 +132,7 @@ public class ManualReviewTriggerService {
         }
         if (job.getRequestedByUserId() == null) job.setRequestedByUserId(principal.getUserId());
         job.setSelectedFiles(selected);
+        job.setSelectedAgents(finalSelectedAgents);
         job = reviewJobRepository.saveAndFlush(job);
         reviewJobProcessor.processJobAsync(job.getId());
 

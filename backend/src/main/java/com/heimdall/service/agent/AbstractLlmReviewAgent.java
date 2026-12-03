@@ -102,9 +102,19 @@ public abstract class AbstractLlmReviewAgent implements ReviewAgent {
         }
 
         List<ReviewFinding> results = new ArrayList<>();
+
+        // Sanitize LLM conversational text before parsing
+        String cleanedJson = rawJson.trim();
+        int firstBrace = cleanedJson.indexOf('{');
+        int lastBrace = cleanedJson.lastIndexOf('}');
+
+        if (firstBrace != -1 && lastBrace != -1 && firstBrace < lastBrace) {
+            cleanedJson = cleanedJson.substring(firstBrace, lastBrace + 1);
+        }
+
         JsonNode root;
         try {
-            root = objectMapper.readTree(rawJson);
+            root = objectMapper.readTree(cleanedJson);
         } catch (Exception ex) {
             throw new IllegalArgumentException("Invalid JSON response: " + ex.getMessage(), ex);
         }

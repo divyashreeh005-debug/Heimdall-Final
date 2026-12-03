@@ -1,17 +1,26 @@
 package com.heimdall;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.heimdall.persistence.entity.UserEntity;
+import com.heimdall.persistence.entity.UserGitHubInstallationEntity;
+import com.heimdall.persistence.repository.UserGitHubInstallationRepository;
+import com.heimdall.persistence.repository.UserRepository;
+import com.heimdall.security.HeimdallAuthenticationToken;
+import com.heimdall.security.HeimdallUserPrincipal;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.util.Set;
 import java.util.UUID;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +28,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -46,18 +56,40 @@ class Phase1IntegrationTest {
         }
     }
 
-    @Autowired
-    private MockMvc mockMvc;
+    @Autowired private MockMvc mockMvc;
+    @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private UserRepository userRepository;
+    @Autowired private UserGitHubInstallationRepository installationRepository;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private HeimdallAuthenticationToken authToken;
 
-    @org.junit.jupiter.api.BeforeEach
+    @BeforeEach
     void cleanDatabase() {
         jdbcTemplate.execute("DELETE FROM review_jobs");
         jdbcTemplate.execute("DELETE FROM pull_requests");
         jdbcTemplate.execute("DELETE FROM repositories");
+        jdbcTemplate.execute("DELETE FROM user_github_installations");
+        jdbcTemplate.execute("DELETE FROM users");
         jdbcTemplate.execute("DELETE FROM webhook_deliveries");
+
+        // Create a user and link them to installation 54321 so the test can read jobs
+        // created by the webhook path for that installation.
+        UserEntity user = new UserEntity(
+                "integration@test.local", "unused-hash", "Integration User", "ADMIN");
+        user = userRepository.saveAndFlush(user);
+
+        UserGitHubInstallationEntity link = new UserGitHubInstallationEntity(
+                user, 54321L, "acme-corp", "Organization");
+        link.setStatus("ACTIVE");
+        installationRepository.saveAndFlush(link);
+
+        HeimdallUserPrincipal principal = new HeimdallUserPrincipal(
+                user.getId(), user.getEmail(), Set.of(), true);
+        authToken = new HeimdallAuthenticationToken(principal);
+    }
+
+    private MockHttpSession authedSession() {
+        return new MockHttpSession();
     }
 
     @Test
@@ -89,7 +121,6 @@ class Phase1IntegrationTest {
 
         String signature = computeHmacSha256(payload.getBytes(StandardCharsets.UTF_8), SECRET);
 
-        // 1. Deliver valid webhook
         mockMvc.perform(post("/api/v1/webhooks/github")
                         .header("X-GitHub-Delivery", deliveryId)
                         .header("X-GitHub-Event", "pull_request")
@@ -100,42 +131,41 @@ class Phase1IntegrationTest {
                 .andExpect(jsonPath("$.status").value("PROCESSED"))
                 .andExpect(jsonPath("$.jobId").isNotEmpty());
 
-        // 2. Verify rows in PostgreSQL
         Integer deliveryCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM webhook_deliveries WHERE delivery_id = ?",
-                Integer.class,
-                deliveryId
-        );
+                Integer.class, deliveryId);
         assertThat(deliveryCount).isEqualTo(1);
 
         Integer repoCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM repositories WHERE full_name = 'acme-corp/core-service'",
-                Integer.class
-        );
+                Integer.class);
         assertThat(repoCount).isEqualTo(1);
 
         Integer prCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM pull_requests WHERE pr_number = 101 AND head_sha = 'head999'",
-                Integer.class
-        );
+                Integer.class);
         assertThat(prCount).isEqualTo(1);
 
         Integer jobCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM review_jobs WHERE pr_number = 101 AND head_sha = 'head999'",
-                Integer.class
-        );
+                Integer.class);
         assertThat(jobCount).isEqualTo(1);
 
-        // 3. Verify read API endpoints
-        mockMvc.perform(get("/api/v1/jobs"))
+        // Read endpoints now require authentication; supply it explicitly.
+        mockMvc.perform(get("/api/v1/jobs")
+                        .session(authedSession())
+                        .with(authentication(authToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[?(@.repositoryFullName=='acme-corp/core-service')].prNumber").value(101));
+                .andExpect(jsonPath("$[?(@.repositoryFullName=='acme-corp/core-service')].prNumber")
+                        .value(101));
 
-        mockMvc.perform(get("/api/v1/repositories"))
+        mockMvc.perform(get("/api/v1/repositories")
+                        .session(authedSession())
+                        .with(authentication(authToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[?(@.fullName=='acme-corp/core-service')].defaultBranch").value("main"));
+                .andExpect(jsonPath("$[?(@.fullName=='acme-corp/core-service')].defaultBranch")
+                        .value("main"));
 
-        // 4. Test Delivery Idempotency: replay the same delivery ID
         mockMvc.perform(post("/api/v1/webhooks/github")
                         .header("X-GitHub-Delivery", deliveryId)
                         .header("X-GitHub-Event", "pull_request")
@@ -145,11 +175,9 @@ class Phase1IntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("DUPLICATE"));
 
-        // Verify count remains 1
         Integer replayCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM review_jobs WHERE pr_number = 101 AND head_sha = 'head999'",
-                Integer.class
-        );
+                Integer.class);
         assertThat(replayCount).isEqualTo(1);
     }
 

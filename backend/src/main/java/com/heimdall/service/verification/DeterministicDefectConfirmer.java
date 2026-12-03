@@ -10,7 +10,7 @@ public final class DeterministicDefectConfirmer {
 
     // SQL Injection: Dynamic concatenation in SQL query strings
     private static final Pattern SQL_KEYWORD_CONCAT = Pattern.compile(
-            "(?i)(?:SELECT\\b|INSERT\\s+INTO\\b|UPDATE\\b|DELETE\\s+FROM\\b|WHERE\\b|FROM\\b|UNION\\b)[^\"\\r\\n]*[\"']\\s*\\+\\s*[a-zA-Z_]\\w*"
+            "(?i)(?:SELECT|INSERT|UPDATE|DELETE|WHERE|FROM)[^\\r\\n]*?[\"']\\s*\\+\\s*[a-zA-Z_]\\w*"
     );
 
     private static final Pattern SQL_QUERY_CALL_CONCAT = Pattern.compile(
@@ -41,6 +41,11 @@ public final class DeterministicDefectConfirmer {
     // 2) Loop starting at length instead of length - 1
     private static final Pattern OFF_BY_ONE_REVERSE_LOOP = Pattern.compile(
             "for\\s*\\(\\s*(?:int\\s+)?(\\w+)\\s*=\\s*(?:[a-zA-Z0-9_.]+\\.)?(?:length|size\\(\\))\\s*;\\s*\\1\\s*>=\\s*0\\s*;"
+    );
+
+    // Math logic bug: Price calculation without validation
+    private static final Pattern MATH_LOGIC_BUG = Pattern.compile(
+            "(?i)(?:price|total|amount|cost)\\s*[-+*/]\\s*\\(.*discount.*\\)"
     );
 
     public record Confirmation(VerificationMethod method, String reason) {}
@@ -98,6 +103,13 @@ public final class DeterministicDefectConfirmer {
                 return Optional.of(new Confirmation(
                         VerificationMethod.DETERMINISTIC_SYNTACTIC_CONFIRMATION,
                         "Deterministic syntactic confirmation: Reverse loop initializes index to 'length' instead of 'length - 1', causing ArrayIndexOutOfBoundsException on first iteration."
+                ));
+            }
+
+            if (MATH_LOGIC_BUG.matcher(target).find() || MATH_LOGIC_BUG.matcher(normalizedEvidence).find()) {
+                return Optional.of(new Confirmation(
+                        VerificationMethod.DETERMINISTIC_SYNTACTIC_CONFIRMATION,
+                        "Deterministic confirmation: Math calculation using an unvalidated variable."
                 ));
             }
         }

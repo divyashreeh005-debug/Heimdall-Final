@@ -6,6 +6,7 @@ import com.heimdall.api.dto.ContextSummaryDto;
 import com.heimdall.api.dto.FindingVerificationDto;
 import com.heimdall.api.dto.PullRequestContextDto;
 import com.heimdall.api.dto.ReviewFindingDto;
+import com.heimdall.api.dto.ReviewHistoryDto;
 import com.heimdall.api.dto.ReviewJobDto;
 import com.heimdall.api.dto.ReviewMetricsDto;
 import com.heimdall.api.dto.ReviewResultDto;
@@ -44,6 +45,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.heimdall.common.JobStatus;
+import com.heimdall.service.github.ReviewJobProcessor;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
+
 @RestController
 @RequestMapping("/api/v1/jobs")
 public class ReviewJobController {
@@ -58,17 +64,19 @@ public class ReviewJobController {
     private final AuthorizationService authorizationService;
     private final com.heimdall.persistence.repository.UserGitHubInstallationRepository userInstallationRepository;
     private final com.heimdall.service.github.ManualReviewTriggerService manualReviewTriggerService;
+    private final ReviewJobProcessor reviewJobProcessor;
 
     public ReviewJobController(ReviewJobService reviewJobService,
-                               ReviewJobRepository reviewJobRepository,
-                               RepositoryContextEngine contextEngine,
-                               AgentExecutionRepository executionRepository,
-                               ReviewFindingRepository findingRepository,
-                               VerificationPersistenceService verificationPersistenceService,
-                               RiskAssessmentService riskAssessmentService,
-                               AuthorizationService authorizationService,
-                               com.heimdall.persistence.repository.UserGitHubInstallationRepository userInstallationRepository,
-                               com.heimdall.service.github.ManualReviewTriggerService manualReviewTriggerService) {
+            ReviewJobRepository reviewJobRepository,
+            RepositoryContextEngine contextEngine,
+            AgentExecutionRepository executionRepository,
+            ReviewFindingRepository findingRepository,
+            VerificationPersistenceService verificationPersistenceService,
+            RiskAssessmentService riskAssessmentService,
+            AuthorizationService authorizationService,
+            com.heimdall.persistence.repository.UserGitHubInstallationRepository userInstallationRepository,
+            com.heimdall.service.github.ManualReviewTriggerService manualReviewTriggerService,
+            ReviewJobProcessor reviewJobProcessor) {
         this.reviewJobService = reviewJobService;
         this.reviewJobRepository = reviewJobRepository;
         this.contextEngine = contextEngine;
@@ -79,6 +87,7 @@ public class ReviewJobController {
         this.authorizationService = authorizationService;
         this.userInstallationRepository = userInstallationRepository;
         this.manualReviewTriggerService = manualReviewTriggerService;
+        this.reviewJobProcessor = reviewJobProcessor;
     }
 
     @PostMapping("/trigger")
@@ -86,8 +95,43 @@ public class ReviewJobController {
             @jakarta.validation.Valid @org.springframework.web.bind.annotation.RequestBody com.heimdall.api.dto.TriggerReviewRequest request) {
         String fullName = request.owner() + "/" + request.repo();
         authorizationService.checkRepositoryAccess(fullName);
-        ReviewJobDto job = manualReviewTriggerService.triggerManualReview(request, authorizationService.getCurrentPrincipal());
+        ReviewJobDto job = manualReviewTriggerService.triggerManualReview(request,
+                authorizationService.getCurrentPrincipal());
         return ResponseEntity.status(org.springframework.http.HttpStatus.ACCEPTED).body(job);
+    }
+
+    @PostMapping("/{jobId}/retry")
+    public ResponseEntity<ReviewJobDto> retryJob(@PathVariable UUID jobId) {
+        ReviewJobEntity job = getAuthorizedJob(jobId);
+        if (job == null) {
+            return ResponseEntity.notFound().build();
+        }
+
+        if (job.getStatus() == JobStatus.IN_PROGRESS || job.getStatus() == JobStatus.QUEUED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Job is already running or queued");
+        }
+        // Reset job state
+        job.setStatus(JobStatus.QUEUED);
+        job.setErrorMessage(null);
+        job.setCompletedAt(null);
+        job.setAttemptCount(job.getAttemptCount() + 1);
+        reviewJobRepository.save(job);
+
+        // Clear stale data so the retry can insert cleanly
+        // executionRepository.deleteByJobId(jobId);
+        // findingRepository.deleteByJobId(jobId);
+        // contextEngine.deleteContextForJob(jobId); // if this method exists; otherwise
+        // delete via contextRepository
+
+        // Note: To clear old findings/executions, you would need to delete them from
+        // their repositories here
+        // executionRepository.deleteByJobId(jobId);
+        // findingRepository.deleteByJobId(jobId);
+
+        // Trigger the async processor
+        reviewJobProcessor.processJobAsync(job.getId());
+
+        return ResponseEntity.ok(reviewJobService.getJobById(jobId).orElseThrow());
     }
 
     private ReviewJobEntity getAuthorizedJob(UUID jobId) {
@@ -100,7 +144,8 @@ public class ReviewJobController {
         }
         if (job.getRepository() == null || !authorizationService.canAccessJob(
                 job.getRequestedByUserId(), job.getRepository().getFullName())) {
-            // Return the same result for missing and inaccessible jobs to avoid an IDOR oracle.
+            // Return the same result for missing and inaccessible jobs to avoid an IDOR
+            // oracle.
             return null;
         }
         return job;
@@ -109,11 +154,52 @@ public class ReviewJobController {
     @GetMapping
     public List<ReviewJobDto> listRecentJobs() {
         var principal = authorizationService.getCurrentPrincipal();
-        if (principal == null || principal.getUserId() == null) return List.of();
+        if (principal == null || principal.getUserId() == null)
+            return List.of();
         var installationIds = userInstallationRepository.findByUserIdAndStatus(principal.getUserId(), "ACTIVE")
                 .stream().map(com.heimdall.persistence.entity.UserGitHubInstallationEntity::getInstallationId).toList();
         // Webhook jobs are visible to users linked to their active installations.
         return reviewJobService.getRecentJobsForUser(principal.getUserId(), installationIds);
+    }
+
+    @GetMapping("/history")
+    @Transactional(readOnly = true)
+    public List<ReviewHistoryDto> getAccountHistory() {
+        var principal = authorizationService.getCurrentPrincipal();
+        if (principal == null || principal.getUserId() == null) {
+            return List.of();
+        }
+        var installationIds = userInstallationRepository.findByUserIdAndStatus(principal.getUserId(), "ACTIVE")
+                .stream()
+                .map(com.heimdall.persistence.entity.UserGitHubInstallationEntity::getInstallationId)
+                .toList();
+        if (installationIds.isEmpty()) {
+            return List.of();
+        }
+        List<ReviewJobEntity> jobs = reviewJobRepository.findVisibleJobsForUser(
+                principal.getUserId(),
+                installationIds,
+                org.springframework.data.domain.PageRequest.of(0, 100));
+        return jobs.stream().map(job -> {
+            PullRequestEntity pr = job.getPullRequest();
+            String prTitle = (pr != null && pr.getTitle() != null)
+                    ? pr.getTitle()
+                    : "Pull Request #" + job.getPrNumber();
+            String repoFullName = job.getRepository() != null ? job.getRepository().getFullName() : "unknown";
+            String decision = riskAssessmentService.getCurrentAssessment(job.getId())
+                    .map(r -> r.getDecision().name())
+                    .orElse(null);
+            String status = job.getStatus() != null ? job.getStatus().name() : "UNKNOWN";
+            return new ReviewHistoryDto(
+                    job.getId(),
+                    repoFullName,
+                    job.getPrNumber(),
+                    prTitle,
+                    decision,
+                    status,
+                    job.getCreatedAt(),
+                    job.getCompletedAt());
+        }).toList();
     }
 
     @GetMapping("/{jobId}")
@@ -244,7 +330,8 @@ public class ReviewJobController {
                             .filter(e -> e.getStatus() == AgentExecutionStatus.SUCCESS)
                             .count();
                     long failureCount = executionEntities.stream()
-                            .filter(e -> e.getStatus() == AgentExecutionStatus.FAILED || e.getStatus() == AgentExecutionStatus.TIMED_OUT)
+                            .filter(e -> e.getStatus() == AgentExecutionStatus.FAILED
+                                    || e.getStatus() == AgentExecutionStatus.TIMED_OUT)
                             .count();
 
                     if (failureCount > 0 && successCount > 0) {
@@ -266,8 +353,7 @@ public class ReviewJobController {
                 c.getRetrievedFilesCount(),
                 c.getTotalContextBytes(),
                 c.isTruncated(),
-                c.getTruncationReason()
-        )).orElse(new ContextSummaryDto(0, 0, 0, false, null));
+                c.getTruncationReason())).orElse(new ContextSummaryDto(0, 0, 0, false, null));
 
         // Metrics
         int total = findings.size();
@@ -275,8 +361,10 @@ public class ReviewJobController {
         int high = (int) findingEntities.stream().filter(f -> f.getSeverity() == FindingSeverity.HIGH).count();
         int medium = (int) findingEntities.stream().filter(f -> f.getSeverity() == FindingSeverity.MEDIUM).count();
         int low = (int) findingEntities.stream().filter(f -> f.getSeverity() == FindingSeverity.LOW).count();
-        int unverified = (int) findingEntities.stream().filter(f -> f.getVerificationStatus() == VerificationStatus.UNVERIFIED).count();
-        int verified = (int) findingEntities.stream().filter(f -> f.getVerificationStatus() == VerificationStatus.VERIFIED).count();
+        int unverified = (int) findingEntities.stream()
+                .filter(f -> f.getVerificationStatus() == VerificationStatus.UNVERIFIED).count();
+        int verified = (int) findingEntities.stream()
+                .filter(f -> f.getVerificationStatus() == VerificationStatus.VERIFIED).count();
 
         ReviewMetricsDto metrics = new ReviewMetricsDto(total, critical, high, medium, low, unverified, verified);
 
@@ -312,8 +400,7 @@ public class ReviewJobController {
                 findings,
                 metrics,
                 affectedFiles,
-                riskAssessment
-        );
+                riskAssessment);
 
         return ResponseEntity.ok(result);
     }
@@ -362,7 +449,7 @@ public class ReviewJobController {
 
     @GetMapping("/{jobId}/findings/{findingId}/verification")
     public ResponseEntity<FindingVerificationDto> getFindingVerification(@PathVariable UUID jobId,
-                                                                         @PathVariable UUID findingId) {
+            @PathVariable UUID findingId) {
         ReviewJobEntity job = getAuthorizedJob(jobId);
         if (job == null) {
             return ResponseEntity.notFound().build();
@@ -378,7 +465,7 @@ public class ReviewJobController {
 
     @GetMapping("/{jobId}/findings/{findingId}/audit-log")
     public ResponseEntity<List<VerificationAuditLogDto>> getFindingAuditLog(@PathVariable UUID jobId,
-                                                                           @PathVariable UUID findingId) {
+            @PathVariable UUID findingId) {
         ReviewJobEntity job = getAuthorizedJob(jobId);
         if (job == null) {
             return ResponseEntity.notFound().build();
@@ -419,8 +506,7 @@ public class ReviewJobController {
                 v.getVerifierVersion(),
                 v.isChangedLineOverlap(),
                 v.isContextTruncated(),
-                v.getVerifiedAt()
-        );
+                v.getVerifiedAt());
     }
 
     private VerificationAuditLogDto toAuditLogDto(VerificationAuditLogEntity a) {
@@ -435,8 +521,7 @@ public class ReviewJobController {
                 a.getCommitSha(),
                 a.getVerifierVersion(),
                 a.getAction(),
-                a.getRecordedAt()
-        );
+                a.getRecordedAt());
     }
 
     private RiskAssessmentDto toRiskDto(RiskAssessmentEntity r) {
@@ -447,9 +532,9 @@ public class ReviewJobController {
         List<UUID> contributingIds = (r.getContributingFindingIds() == null || r.getContributingFindingIds().isBlank())
                 ? List.of()
                 : Arrays.stream(r.getContributingFindingIds().split(","))
-                    .filter(s -> !s.isBlank())
-                    .map(UUID::fromString)
-                    .toList();
+                        .filter(s -> !s.isBlank())
+                        .map(UUID::fromString)
+                        .toList();
 
         List<String> appliedRules = (r.getAppliedRuleIdentifiers() == null || r.getAppliedRuleIdentifiers().isBlank())
                 ? List.of()
@@ -468,8 +553,7 @@ public class ReviewJobController {
                 r.getCommitSha(),
                 r.getEngineVersion(),
                 r.isCurrent(),
-                r.getAssessedAt()
-        );
+                r.getAssessedAt());
     }
 
     private AgentExecutionDto toExecutionDto(AgentExecutionEntity e) {
@@ -483,8 +567,7 @@ public class ReviewJobController {
                 e.getCompletedAt(),
                 e.getDurationMs(),
                 e.getErrorMessage(),
-                e.getFindingsCount()
-        );
+                e.getFindingsCount());
     }
 
     private ReviewFindingDto toFindingDto(ReviewFindingEntity f) {
@@ -504,8 +587,7 @@ public class ReviewJobController {
                 f.getReasoningSummary(),
                 f.getSuggestedRemediation(),
                 f.getVerificationStatus() != null ? f.getVerificationStatus().name() : "UNVERIFIED",
-                f.getCreatedAt()
-        );
+                f.getCreatedAt());
     }
 
     private PullRequestContextDto toContextDto(PullRequestContextEntity entity) {
@@ -521,8 +603,7 @@ public class ReviewJobController {
                         f.getStatus().name(),
                         f.getStatusDetail(),
                         f.getByteSize(),
-                        f.isTruncated()
-                ))
+                        f.isTruncated()))
                 .toList();
 
         return new PullRequestContextDto(
@@ -538,7 +619,6 @@ public class ReviewJobController {
                 entity.isTruncated(),
                 entity.getTruncationReason(),
                 entity.getCreatedAt(),
-                files
-        );
+                files);
     }
 }

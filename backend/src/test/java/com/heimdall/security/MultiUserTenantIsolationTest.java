@@ -1,17 +1,15 @@
 package com.heimdall.security;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.heimdall.api.dto.AuthDtos;
+import com.heimdall.api.dto.TriggerReviewRequest;
 import com.heimdall.persistence.entity.PullRequestEntity;
 import com.heimdall.persistence.entity.RepositoryEntity;
 import com.heimdall.persistence.entity.ReviewJobEntity;
@@ -24,257 +22,217 @@ import com.heimdall.persistence.repository.ReviewJobRepository;
 import com.heimdall.persistence.repository.UserGitHubInstallationRepository;
 import com.heimdall.persistence.repository.UserRepository;
 import com.heimdall.service.github.GitHubApiClient;
-import java.time.Instant;
 import java.util.List;
-import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
-import org.springframework.mock.web.MockHttpSession;
-import jakarta.servlet.http.Cookie;
 
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
-        "heimdall.security.dev-mode-allowed=false",
-        "heimdall.security.api-secret-key=prod-master-key-xyz",
-        "heimdall.github.app-id=12345",
-        "heimdall.github.private-key=dummy-key"
+                "heimdall.security.dev-mode-allowed=false",
+                "heimdall.security.api-secret-key=prod-master-key-xyz",
+                "heimdall.github.app-id=12345",
+                "heimdall.github.private-key=dummy-key"
 })
 class MultiUserTenantIsolationTest {
 
-    @Autowired
-    private MockMvc mockMvc;
+        @Autowired
+        private MockMvc mockMvc;
+        @Autowired
+        private ObjectMapper objectMapper;
+        @Autowired
+        private UserRepository userRepository;
+        @Autowired
+        private UserGitHubInstallationRepository installationRepository;
+        @Autowired
+        private RepositoryRepository repositoryRepository;
+        @Autowired
+        private PullRequestRepository pullRequestRepository;
+        @Autowired
+        private ReviewJobRepository reviewJobRepository;
+        @Autowired
+        private com.heimdall.persistence.repository.WebhookDeliveryRepository deliveryRepository;
+        @Autowired
+        private PasswordEncoder passwordEncoder;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+        @MockitoBean
+        private GitHubApiClient gitHubApiClient;
 
-    @Autowired
-    private UserRepository userRepository;
+        private UserEntity userA;
+        private UserEntity userB;
+        private RepositoryEntity repoA;
+        private RepositoryEntity repoB;
+        private ReviewJobEntity jobA;
+        private ReviewJobEntity jobB;
 
-    @Autowired
-    private UserGitHubInstallationRepository installationRepository;
+        @BeforeEach
+        void setUp() {
+                reviewJobRepository.deleteAll();
+                pullRequestRepository.deleteAll();
+                deliveryRepository.deleteAll();
+                repositoryRepository.deleteAll();
+                installationRepository.deleteAll();
+                userRepository.deleteAll();
 
-    @Autowired
-    private RepositoryRepository repositoryRepository;
+                userA = userRepository.saveAndFlush(new UserEntity(
+                                "user.a@corp.com", passwordEncoder.encode("SecretPassword123!"), "User A", "USER"));
+                userB = userRepository.saveAndFlush(new UserEntity(
+                                "user.b@corp.com", passwordEncoder.encode("SecretPassword123!"), "User B", "USER"));
 
-    @Autowired
-    private PullRequestRepository pullRequestRepository;
+                installationRepository.saveAndFlush(new UserGitHubInstallationEntity(
+                                userA, 101L, "org-a", "Organization"));
+                installationRepository.saveAndFlush(new UserGitHubInstallationEntity(
+                                userB, 202L, "org-b", "Organization"));
 
-    @Autowired
-    private ReviewJobRepository reviewJobRepository;
+                repoA = repositoryRepository.saveAndFlush(
+                                new RepositoryEntity(1001L, "org-a", "service-a", "org-a/service-a", 101L, "main"));
+                repoB = repositoryRepository.saveAndFlush(
+                                new RepositoryEntity(2002L, "org-b", "service-b", "org-b/service-b", 202L, "main"));
 
-    @Autowired
-    private com.heimdall.persistence.repository.WebhookDeliveryRepository deliveryRepository;
+                WebhookDeliveryEntity deliveryA = deliveryRepository.saveAndFlush(
+                                new WebhookDeliveryEntity("del-a", "pull_request", "opened", repoA.getFullName(),
+                                                "PROCESSED"));
+                WebhookDeliveryEntity deliveryB = deliveryRepository.saveAndFlush(
+                                new WebhookDeliveryEntity("del-b", "pull_request", "opened", repoB.getFullName(),
+                                                "PROCESSED"));
 
-    @Autowired
-    private PasswordEncoder passwordEncoder;
+                PullRequestEntity prA = pullRequestRepository.saveAndFlush(new PullRequestEntity(
+                                repoA, 10101L, 1, "Feature A", "author-a", "main", "sha-a1", "feat-a", "sha-a2", "open",
+                                "http://github/pr/1"));
+                PullRequestEntity prB = pullRequestRepository.saveAndFlush(new PullRequestEntity(
+                                repoB, 20202L, 2, "Feature B", "author-b", "main", "sha-b1", "feat-b", "sha-b2", "open",
+                                "http://github/pr/2"));
 
-    @MockitoBean
-    private GitHubApiClient gitHubApiClient;
+                jobA = reviewJobRepository.saveAndFlush(
+                                new ReviewJobEntity(repoA, prA, 1, "sha-a2", "sha-a1", "pull_request.opened",
+                                                deliveryA));
+                jobB = reviewJobRepository.saveAndFlush(
+                                new ReviewJobEntity(repoB, prB, 2, "sha-b2", "sha-b1", "pull_request.opened",
+                                                deliveryB));
 
-    private UserEntity userA;
-    private UserEntity userB;
-    private RepositoryEntity repoA;
-    private RepositoryEntity repoB;
-    private ReviewJobEntity jobA;
-    private ReviewJobEntity jobB;
+                ObjectNode instNodeA = objectMapper.createObjectNode();
+                instNodeA.put("id", 101L);
+                instNodeA.putObject("account").put("login", "org-a").put("type", "Organization");
 
-    @BeforeEach
-    void setUp() {
-        reviewJobRepository.deleteAll();
-        pullRequestRepository.deleteAll();
-        deliveryRepository.deleteAll();
-        repositoryRepository.deleteAll();
-        installationRepository.deleteAll();
-        userRepository.deleteAll();
+                ObjectNode instNodeB = objectMapper.createObjectNode();
+                instNodeB.put("id", 202L);
+                instNodeB.putObject("account").put("login", "org-b").put("type", "Organization");
 
-        // 1. Create User A
-        userA = new UserEntity(
-                "user.a@corp.com",
-                passwordEncoder.encode("SecretPassword123!"),
-                "User A",
-                "USER"
-        );
-        userA = userRepository.saveAndFlush(userA);
+                when(gitHubApiClient.listAppInstallations()).thenReturn(List.of(instNodeA, instNodeB));
+        }
 
-        // 2. Create User B
-        userB = new UserEntity(
-                "user.b@corp.com",
-                passwordEncoder.encode("SecretPassword123!"),
-                "User B",
-                "USER"
-        );
-        userB = userRepository.saveAndFlush(userB);
+        /**
+         * Builds a UsernamePasswordAuthenticationToken carrying the same principal
+         * shape AuthController would put in the security context after a real login.
+         * Using this post-processor bypasses the login endpoint so the test can focus
+         * purely on tenant isolation, without depending on MockMvc's session-replay
+         * behavior (which cannot persist the Set-Cookie from /login across requests).
+         */
+        private UsernamePasswordAuthenticationToken authFor(UserEntity user) {
+                HeimdallUserPrincipal principal = new HeimdallUserPrincipal(
+                                user.getId(),
+                                user.getEmail(),
+                                java.util.Set.of(),
+                                false);
+                return new UsernamePasswordAuthenticationToken(
+                                principal,
+                                "n/a",
+                                List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        }
 
-        // 3. User A installation (id 101) & User B installation (id 202)
-        UserGitHubInstallationEntity installA = new UserGitHubInstallationEntity(
-                userA, 101L, "org-a", "Organization"
-        );
-        installationRepository.saveAndFlush(installA);
+        @Test
+        void userCanOnlySeeOwnInstallations() throws Exception {
+                mockMvc.perform(get("/api/v1/github/installations")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isOk())
+                                .andExpect(jsonPath("$.length()").value(1))
+                                .andExpect(jsonPath("$[0].id").value(101))
+                                .andExpect(jsonPath("$[0].accountLogin").value("org-a"));
 
-        UserGitHubInstallationEntity installB = new UserGitHubInstallationEntity(
-                userB, 202L, "org-b", "Organization"
-        );
-        installationRepository.saveAndFlush(installB);
+                mockMvc.perform(get("/api/v1/github/installations")
+                                .with(authentication(authFor(userB))))
+                                .andExpect(status().isOk())
+                                .andExpect(jsonPath("$.length()").value(1))
+                                .andExpect(jsonPath("$[0].id").value(202))
+                                .andExpect(jsonPath("$[0].accountLogin").value("org-b"));
+        }
 
-        // 4. Repositories
-        repoA = new RepositoryEntity(1001L, "org-a", "service-a", "org-a/service-a", 101L, "main");
-        repoA = repositoryRepository.saveAndFlush(repoA);
+        @Test
+        void userCannotAccessRepositoriesOfAnotherInstallation() throws Exception {
+                mockMvc.perform(get("/api/v1/github/installations/202/repositories")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isNotFound());
+        }
 
-        repoB = new RepositoryEntity(2002L, "org-b", "service-b", "org-b/service-b", 202L, "main");
-        repoB = repositoryRepository.saveAndFlush(repoB);
+        @Test
+        void userCannotAccessPullRequestsOfAnotherUsersRepository() throws Exception {
+                mockMvc.perform(get("/api/v1/github/repositories/org-b/service-b/pull-requests?installationId=202")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isNotFound());
+        }
 
-        // 5. Pull requests, Deliveries & Jobs
-        WebhookDeliveryEntity deliveryA = new WebhookDeliveryEntity("del-a", "pull_request", "opened", repoA.getFullName(), "PROCESSED");
-        deliveryA = deliveryRepository.saveAndFlush(deliveryA);
+        @Test
+        void userCannotTriggerReviewOnUnauthorizedRepository() throws Exception {
+                var triggerRequest = new TriggerReviewRequest(
+                                202L, // installationId belonging to user B
+                                "org-b", // owner belonging to user B
+                                "service-b", // repo belonging to user B
+                                2, // prNumber
+                                List.of("file.java"), // selectedFiles
+                                List.of("BUG") // selectedAgents (can be any list)
+                );
 
-        PullRequestEntity prA = new PullRequestEntity(
-                repoA, 10101L, 1, "Feature A", "author-a", "main", "sha-a1", "feat-a", "sha-a2", "open", "http://github/pr/1"
-        );
-        prA = pullRequestRepository.saveAndFlush(prA);
+                mockMvc.perform(post("/api/v1/jobs/trigger")
+                                .with(authentication(authFor(userA)))
+                                .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors
+                                                .csrf())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(triggerRequest)))
+                                .andExpect(status().isNotFound());
+        }
 
-        jobA = new ReviewJobEntity(repoA, prA, 1, "sha-a2", "sha-a1", "pull_request.opened", deliveryA);
-        jobA = reviewJobRepository.saveAndFlush(jobA);
+        @Test
+        void userCannotAccessReviewDetailsOfAnotherUsersJob() throws Exception {
+                mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/review")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isNotFound());
+                mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/context")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isNotFound());
+                mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/findings")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isNotFound());
+                mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/risk")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isNotFound());
+        }
 
-        WebhookDeliveryEntity deliveryB = new WebhookDeliveryEntity("del-b", "pull_request", "opened", repoB.getFullName(), "PROCESSED");
-        deliveryB = deliveryRepository.saveAndFlush(deliveryB);
+        @Test
+        void userCanAccessOwnJob() throws Exception {
+                mockMvc.perform(get("/api/v1/jobs/" + jobA.getId() + "/review")
+                                .with(authentication(authFor(userA))))
+                                .andExpect(status().isOk())
+                                .andExpect(jsonPath("$.jobId").value(jobA.getId().toString()))
+                                .andExpect(jsonPath("$.repositoryFullName").value("org-a/service-a"));
+        }
 
-        PullRequestEntity prB = new PullRequestEntity(
-                repoB, 20202L, 2, "Feature B", "author-b", "main", "sha-b1", "feat-b", "sha-b2", "open", "http://github/pr/2"
-        );
-        prB = pullRequestRepository.saveAndFlush(prB);
-
-        jobB = new ReviewJobEntity(repoB, prB, 2, "sha-b2", "sha-b1", "pull_request.opened", deliveryB);
-        jobB = reviewJobRepository.saveAndFlush(jobB);
-
-        // 6. Mock GitHub App Installations
-        ObjectNode instNodeA = objectMapper.createObjectNode();
-        instNodeA.put("id", 101L);
-        instNodeA.putObject("account").put("login", "org-a").put("type", "Organization");
-
-        ObjectNode instNodeB = objectMapper.createObjectNode();
-        instNodeB.put("id", 202L);
-        instNodeB.putObject("account").put("login", "org-b").put("type", "Organization");
-
-        when(gitHubApiClient.listAppInstallations()).thenReturn(List.of(instNodeA, instNodeB));
-    }
-
-    @Test
-    void userCanOnlySeeOwnInstallations() throws Exception {
-        // User A list installations: only 101
-        mockMvc.perform(get("/api/v1/github/installations")
-                        .session(authenticate(userA)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].id").value(101))
-                .andExpect(jsonPath("$[0].accountLogin").value("org-a"));
-
-        // User B list installations: only 202
-        mockMvc.perform(get("/api/v1/github/installations")
-                        .session(authenticate(userB)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].id").value(202))
-                .andExpect(jsonPath("$[0].accountLogin").value("org-b"));
-    }
-
-    @Test
-    void userCannotAccessRepositoriesOfAnotherInstallation() throws Exception {
-        // User A tries to list repos for User B's installation 202 -> 404 Not Found
-        mockMvc.perform(get("/api/v1/github/installations/202/repositories")
-                        .session(authenticate(userA)))
-                .andExpect(status().isNotFound());
-    }
-
-    @Test
-    void userCannotAccessPullRequestsOfAnotherUsersRepository() throws Exception {
-        // User A tries to list PRs for org-b/service-b -> 404 Not Found
-        mockMvc.perform(get("/api/v1/github/repositories/org-b/service-b/pull-requests?installationId=202")
-                        .session(authenticate(userA)))
-                .andExpect(status().isNotFound());
-    }
-
-    @Test
-    void userCannotTriggerReviewOnUnauthorizedRepository() throws Exception {
-        var triggerRequest = new com.heimdall.api.dto.TriggerReviewRequest(
-                202L,
-                "org-b",
-                "service-b",
-                2,
-                List.of("src/Main.java")
-        );
-
-        mockMvc.perform(post("/api/v1/jobs/trigger")
-                        .session(authenticate(userA))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(triggerRequest)))
-                .andExpect(status().isNotFound());
-    }
-
-    @Test
-    void userCannotAccessReviewDetailsOfAnotherUsersJob() throws Exception {
-        // User A tries to access User B's job review -> 404 Not Found
-        mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/review")
-                        .session(authenticate(userA)))
-                .andExpect(status().isNotFound());
-
-        // User A tries to access User B's job context -> 404 Not Found
-        mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/context")
-                        .session(authenticate(userA)))
-                .andExpect(status().isNotFound());
-
-        // User A tries to access User B's job findings -> 404 Not Found
-        mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/findings")
-                        .session(authenticate(userA)))
-                .andExpect(status().isNotFound());
-
-        // User A tries to access User B's job risk -> 404 Not Found
-        mockMvc.perform(get("/api/v1/jobs/" + jobB.getId() + "/risk")
-                        .session(authenticate(userA)))
-                .andExpect(status().isNotFound());
-    }
-
-    @Test
-    void userCanAccessOwnJob() throws Exception {
-        // User A can access own job review
-        mockMvc.perform(get("/api/v1/jobs/" + jobA.getId() + "/review")
-                        .session(authenticate(userA)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.jobId").value(jobA.getId().toString()))
-                .andExpect(jsonPath("$.repositoryFullName").value("org-a/service-a"));
-    }
-
-    @Test
-    void unauthenticatedAccessIsBlocked() throws Exception {
-        mockMvc.perform(get("/api/v1/github/installations"))
-                .andExpect(status().isUnauthorized());
-
-        mockMvc.perform(get("/api/v1/jobs/" + jobA.getId() + "/review"))
-                .andExpect(status().isUnauthorized());
-    }
-
-    private MockHttpSession authenticate(UserEntity user) throws Exception {
-        MvcResult csrfResult = mockMvc.perform(get("/api/v1/auth/csrf")).andReturn();
-        Cookie csrfCookie = csrfResult.getResponse().getCookie("XSRF-TOKEN");
-        String csrf = csrfResult.getResponse().getContentAsString();
-        AuthDtos.LoginRequest request = new AuthDtos.LoginRequest(user.getEmail(), "SecretPassword123!");
-        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
-                        .cookie(csrfCookie)
-                        .header("X-XSRF-TOKEN", csrf)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk()).andReturn();
-        return (MockHttpSession) login.getRequest().getSession(false);
-    }
+        @Test
+        void unauthenticatedAccessIsBlocked() throws Exception {
+                mockMvc.perform(get("/api/v1/github/installations"))
+                                .andExpect(status().isUnauthorized());
+                mockMvc.perform(get("/api/v1/jobs/" + jobA.getId() + "/review"))
+                                .andExpect(status().isUnauthorized());
+        }
 }

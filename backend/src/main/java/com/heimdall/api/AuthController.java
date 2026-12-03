@@ -45,7 +45,8 @@ public class AuthController {
             UserService userService,
             UserInstallationService installationService,
             AuthorizationService authorizationService,
-            SecurityContextRepository securityContextRepository, HeimdallProperties properties,
+            SecurityContextRepository securityContextRepository,
+            HeimdallProperties properties,
             LoginAttemptService loginAttempts) {
         this.userService = userService;
         this.installationService = installationService;
@@ -113,7 +114,8 @@ public class AuthController {
     }
 
     private AuthDtos.AuthResponse toAuthResponse(UserEntity user) {
-        return new AuthDtos.AuthResponse(user.getId().toString(), user.getEmail(), user.getFullName(), user.getRole(), userService.getInstallationCount(user));
+        return new AuthDtos.AuthResponse(user.getId().toString(), user.getEmail(), user.getFullName(),
+                user.getRole(), userService.getInstallationCount(user));
     }
 
     @GetMapping("/me")
@@ -137,9 +139,11 @@ public class AuthController {
     }
 
     /**
-     * Browser redirect target after the person installs the GitHub App. This is a top-level
-     * navigation (not an XHR), so every outcome, including failures, is a redirect back to the
-     * frontend with a short, non-sensitive status code the UI can translate into a message.
+     * Browser redirect target after the person installs the GitHub App. This is a
+     * top-level navigation (not an XHR), so every outcome, including failures, is a
+     * redirect back to the frontend with a short, non-sensitive status code the UI
+     * can
+     * translate into a message.
      */
     @GetMapping("/github/callback")
     public RedirectView handleGitHubSetupCallback(
@@ -148,23 +152,30 @@ public class AuthController {
             @RequestParam(value = "code", required = false) String code,
             @RequestParam(value = "setup_action", required = false) String setupAction) {
         if ("request".equals(setupAction)) {
-            // An organization owner must approve the installation first; nothing to associate yet.
+            // An organization owner must approve the installation first; nothing to
+            // associate yet.
             return redirectToGitHubPage("github_error", "pending_approval");
         }
         if (setupAction != null && !setupAction.equals("install") && !setupAction.equals("update")) {
             return redirectToGitHubPage("github_error", "unsupported_action");
         }
-        if (installationId == null || installationId <= 0 || state == null || state.isBlank()
-                || code == null || code.isBlank()) {
+        if (state == null || state.isBlank() || code == null || code.isBlank()) {
             return redirectToGitHubPage("github_error", "missing_parameters");
         }
         try {
             HeimdallUserPrincipal principal = authorizationService.getCurrentPrincipal();
-            installationService.associateInstallation(principal,
-                    new AuthDtos.InstallationCallbackRequest(installationId, state, code));
+            // Exchange code for user token and discover installation if not provided.
+            String userToken = installationService.exchangeUserAuthorizationCode(code);
+            long effectiveInstallationId = (installationId != null && installationId > 0)
+                    ? installationId
+                    : installationService.findInstallationIdForApp(userToken);
+            // Build request DTO
+            AuthDtos.InstallationCallbackRequest callbackRequest = new AuthDtos.InstallationCallbackRequest(
+                    effectiveInstallationId, state, code);
+            installationService.associateInstallation(principal, callbackRequest);
         } catch (org.springframework.web.server.ResponseStatusException ex) {
             return redirectToGitHubPage("github_error", callbackErrorCode(ex));
-        } catch (RuntimeException ex) {
+        } catch (Exception ex) {
             log.error("GitHub installation callback failed unexpectedly", ex);
             return redirectToGitHubPage("github_error", "failed");
         }
@@ -173,7 +184,8 @@ public class AuthController {
 
     private RedirectView redirectToGitHubPage(String key, String value) {
         String frontend = properties.getFrontendUrl();
-        if (frontend == null || frontend.isBlank()) frontend = "http://localhost:5173";
+        if (frontend == null || frontend.isBlank())
+            frontend = "http://localhost:5173";
         return new RedirectView(frontend.replaceAll("/+$", "") + "/github?" + key + "=" + value);
     }
 

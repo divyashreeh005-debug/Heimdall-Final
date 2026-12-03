@@ -23,21 +23,14 @@ import java.util.List;
 
 @Entity
 @Table(name = "review_jobs", uniqueConstraints = {
-        @UniqueConstraint(name = "uk_review_jobs_repo_pr_sha", columnNames = {"repository_id", "pr_number", "head_sha"})
+        @UniqueConstraint(name = "uk_review_jobs_repo_pr_sha", columnNames = { "repository_id", "pr_number",
+                "head_sha" })
 })
 public class ReviewJobEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "repository_id", nullable = false)
-    private RepositoryEntity repository;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "pull_request_id", nullable = false)
-    private PullRequestEntity pullRequest;
 
     @Column(name = "pr_number", nullable = false)
     private Integer prNumber;
@@ -86,7 +79,18 @@ public class ReviewJobEntity {
     @Column(name = "requested_by_user_id")
     private UUID requestedByUserId;
 
-    @ElementCollection(fetch = FetchType.LAZY)
+    @Column(name = "selected_agents", length = 255)
+    private String selectedAgents;
+
+    @ManyToOne(fetch = FetchType.EAGER, optional = false)
+    @JoinColumn(name = "repository_id", nullable = false)
+    private RepositoryEntity repository;
+
+    @ManyToOne(fetch = FetchType.EAGER, optional = false)
+    @JoinColumn(name = "pull_request_id", nullable = false)
+    private PullRequestEntity pullRequest;
+
+    @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "review_job_selected_files", joinColumns = @JoinColumn(name = "review_job_id"))
     @Column(name = "file_path", nullable = false, length = 1024)
     @OrderColumn(name = "selection_order")
@@ -96,7 +100,7 @@ public class ReviewJobEntity {
     }
 
     public ReviewJobEntity(RepositoryEntity repository, PullRequestEntity pullRequest, Integer prNumber,
-                           String headSha, String baseSha, String triggerEvent, WebhookDeliveryEntity delivery) {
+            String headSha, String baseSha, String triggerEvent, WebhookDeliveryEntity delivery) {
         this.repository = repository;
         this.pullRequest = pullRequest;
         this.prNumber = prNumber;
@@ -238,11 +242,25 @@ public class ReviewJobEntity {
         this.updatedAt = updatedAt;
     }
 
-    public UUID getRequestedByUserId() { return requestedByUserId; }
+    public UUID getRequestedByUserId() {
+        return requestedByUserId;
+    }
 
-    public void setRequestedByUserId(UUID requestedByUserId) { this.requestedByUserId = requestedByUserId; }
+    public void setRequestedByUserId(UUID requestedByUserId) {
+        this.requestedByUserId = requestedByUserId;
+    }
 
-    public List<String> getSelectedFiles() { return selectedFiles; }
+    public String getSelectedAgents() {
+        return selectedAgents;
+    }
+
+    public void setSelectedAgents(String selectedAgents) {
+        this.selectedAgents = selectedAgents;
+    }
+
+    public List<String> getSelectedFiles() {
+        return selectedFiles;
+    }
 
     public void setSelectedFiles(List<String> selectedFiles) {
         this.selectedFiles = selectedFiles == null ? new ArrayList<>() : new ArrayList<>(selectedFiles);

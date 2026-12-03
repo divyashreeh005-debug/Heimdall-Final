@@ -166,15 +166,17 @@ public class RepositoryContextEngine {
                     continue;
                 }
 
-                // Extract focused surrounding source context
-                String contextSnippet = patchParser.extractSurroundingContext(
-                        fullSource, parsedPatch.changedRanges(), surroundingLines
-                );
+                boolean noParsedRanges = parsedPatch.changedRanges().isEmpty() && file.patch() != null;
+                String contextSnippet = noParsedRanges
+                        ? extractFirstLines(fullSource, 100)
+                        : patchParser.extractSurroundingContext(
+                                fullSource, parsedPatch.changedRanges(), surroundingLines
+                        );
 
                 int snippetBytes = contextSnippet.getBytes(StandardCharsets.UTF_8).length;
-                int snippetLines = contextSnippet.split("\r?\n").length;
+                int snippetLines = contextSnippet.isEmpty() ? 0 : contextSnippet.split("\r?\n").length;
 
-                if (currentTotalLines + snippetLines > maxLines) {
+                if (!noParsedRanges && currentTotalLines + snippetLines > maxLines) {
                     entry.setStatus(ContextFileStatus.DIFF_ONLY);
                     entry.setStatusDetail("Context line limit (" + maxLines + ") reached; using diff only");
                     context.setTruncated(true);
@@ -186,9 +188,13 @@ public class RepositoryContextEngine {
 
                 entry.setSourceContent(contextSnippet);
                 entry.setByteSize(snippetBytes);
-                entry.setRetrievedLineRanges("Surrounding " + surroundingLines + " lines around changes");
+                entry.setRetrievedLineRanges(noParsedRanges
+                        ? "First " + snippetLines + " lines (fallback)"
+                        : "Surrounding " + surroundingLines + " lines around changes");
                 entry.setStatus(ContextFileStatus.RETRIEVED);
-                entry.setStatusDetail("Retrieved surrounding context successfully");
+                entry.setStatusDetail(noParsedRanges
+                        ? "Retrieved first 100 lines fallback context successfully"
+                        : "Retrieved surrounding context successfully");
 
                 currentTotalBytes += snippetBytes;
                 currentTotalLines += snippetLines;
@@ -215,5 +221,18 @@ public class RepositoryContextEngine {
     @Transactional(readOnly = true)
     public Optional<PullRequestContextEntity> getContextForJob(java.util.UUID jobId) {
         return contextRepository.findByJob_Id(jobId);
+    }
+
+    private static String extractFirstLines(String fullSource, int maxLinesToExtract) {
+        if (fullSource == null || fullSource.isBlank()) {
+            return "";
+        }
+        String[] lines = fullSource.split("\r?\n");
+        int limit = Math.min(maxLinesToExtract, lines.length);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < limit; i++) {
+            sb.append(String.format("%4d | %s\n", i + 1, lines[i]));
+        }
+        return sb.toString();
     }
 }

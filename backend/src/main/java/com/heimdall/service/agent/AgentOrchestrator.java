@@ -10,6 +10,7 @@ import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -23,6 +24,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -92,12 +94,32 @@ public class AgentOrchestrator {
 
         validateNoDuplicateAgentIds(registeredAgents);
 
+        List<ReviewAgent> agentsToRun = registeredAgents;
+        if (job.getSelectedAgents() != null && !job.getSelectedAgents().isBlank()) {
+            Set<String> selected = Arrays.stream(job.getSelectedAgents().split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .collect(Collectors.toSet());
+            if (!selected.isEmpty()) {
+                agentsToRun = registeredAgents.stream()
+                        .filter(agent -> selected.contains(agent.getAgentType().name()))
+                        .toList();
+            }
+        }
+
+        if (agentsToRun.isEmpty()) {
+            log.info("No matching review agents selected for job {}; completing review orchestration with 0 findings", job.getId());
+            return CompletableFuture.completedFuture(
+                    OrchestratorResult.of(job.getId(), orchestratorStart, Instant.now(), List.of())
+            );
+        }
+
         AgentInput agentInput = buildAgentInput(job, context);
         Duration timeout = Duration.ofSeconds(properties.getAgent().getTimeoutSeconds());
 
         List<CompletableFuture<AgentResult>> agentFutures = new ArrayList<>();
 
-        for (ReviewAgent agent : registeredAgents) {
+        for (ReviewAgent agent : agentsToRun) {
             agentFutures.add(executeAgentSafely(job, agent, agentInput, timeout));
         }
 

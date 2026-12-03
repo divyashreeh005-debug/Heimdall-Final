@@ -64,26 +64,47 @@ public class GitHubJwtGenerator {
 
     public PrivateKey loadPrivateKey() {
         HeimdallProperties.GitHub githubConfig = properties.getGithub();
-        String rawKey = githubConfig.getPrivateKey();
         String keyPath = githubConfig.getPrivateKeyPath();
+        String rawKey = githubConfig.getPrivateKey();
 
         String pemContent = null;
-        if (rawKey != null && !rawKey.isBlank()) {
-            pemContent = rawKey;
-        } else if (keyPath != null && !keyPath.isBlank()) {
+
+        if (keyPath != null && !keyPath.isBlank()) {
             try {
                 pemContent = Files.readString(Path.of(keyPath), StandardCharsets.UTF_8);
             } catch (Exception ex) {
                 throw new IllegalStateException("Failed to read private key from path: " + keyPath, ex);
             }
+        } else if (rawKey != null && !rawKey.isBlank()) {
+            pemContent = rawKey.replace("\\n", "\n");
         }
 
         if (pemContent == null || pemContent.isBlank()) {
             throw new IllegalStateException("GitHub App private key is not configured");
         }
 
+        // --- AGGRESSIVE CLEANING START ---
+        // Remove quotes if PowerShell added them
+        pemContent = pemContent.trim();
+        if (pemContent.startsWith("\"") && pemContent.endsWith("\"")) {
+            pemContent = pemContent.substring(1, pemContent.length() - 1);
+        }
+
+        // Strip all Windows carriage returns (\r) and leading/trailing spaces per line
+        pemContent = pemContent.replace("\r", "");
+        pemContent = pemContent.lines()
+                .map(String::trim)
+                .filter(line -> !line.isEmpty())
+                .collect(java.util.stream.Collectors.joining("\n"));
+
+        // Ensure it ends with a newline (BouncyCastle requires this)
+        if (!pemContent.endsWith("\n")) {
+            pemContent += "\n";
+        }
+        // --- AGGRESSIVE CLEANING END ---
+
         try (Reader reader = new StringReader(pemContent);
-             PEMParser parser = new PEMParser(reader)) {
+                PEMParser parser = new PEMParser(reader)) {
             Object parsed = parser.readObject();
             JcaPEMKeyConverter converter = new JcaPEMKeyConverter();
 
@@ -92,7 +113,8 @@ public class GitHubJwtGenerator {
             } else if (parsed instanceof PrivateKeyInfo info) {
                 return converter.getPrivateKey(info);
             } else {
-                throw new IllegalArgumentException("Unsupported private key object: " + (parsed != null ? parsed.getClass().getName() : "null"));
+                throw new IllegalArgumentException(
+                        "Unsupported private key object: " + (parsed != null ? parsed.getClass().getName() : "null"));
             }
         } catch (Exception ex) {
             log.error("Failed to parse RSA private key: {}", ex.getMessage());

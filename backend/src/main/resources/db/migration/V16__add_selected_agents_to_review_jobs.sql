@@ -1,0 +1,1 @@
+ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS selected_agents VARCHAR(255);

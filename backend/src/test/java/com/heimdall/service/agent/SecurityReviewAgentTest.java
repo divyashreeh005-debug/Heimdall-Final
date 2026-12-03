@@ -6,6 +6,7 @@ import com.heimdall.common.AgentType;
 import com.heimdall.common.ChangeType;
 import com.heimdall.common.FindingSeverity;
 import com.heimdall.common.VerificationStatus;
+import com.heimdall.service.llm.LlmException;
 import com.heimdall.service.llm.LlmProvider;
 import java.time.Duration;
 import java.util.List;
@@ -36,12 +37,12 @@ class SecurityReviewAgentTest {
         return new AgentInput(
                 UUID.randomUUID(),
                 UUID.randomUUID(),
-                "acme/auth-service",
+                "acme/web-service",
                 UUID.randomUUID(),
-                88,
-                "base-sha-sec",
-                "head-sha-sec",
-                "pull_request.synchronize",
+                7,
+                "base-sha-aaa",
+                "head-sha-bbb",
+                "pull_request.opened",
                 files,
                 Duration.ofSeconds(30),
                 100000,
@@ -50,41 +51,44 @@ class SecurityReviewAgentTest {
     }
 
     @Test
-    void extractsAndValidatesGroundedSecurityVulnerability() {
-        String sourceContent = """
-                L20: public User findByUsername(String username) {
-                L21:     String query = "SELECT * FROM users WHERE name = '" + username + "'";
-                L22:     return jdbcTemplate.queryForObject(query, User.class);
-                L23: }
-                """;
+    void parsesValidFindingsResponse() {
+        // Source content that the evidence must be found within
+        String sourceContent =
+                "String query = buildQuery(userId);\n"
+              + "Statement stmt = connection.createStatement();\n"
+              + "ResultSet rs = stmt.executeQuery(query);\n";
+
+        // Patch snippet that contains the evidence verbatim
+        String patchSnippet = "+ String query = buildQuery(userId);";
 
         AgentContextFile file = new AgentContextFile(
-                "src/main/UserRepository.java",
+                "src/main/java/UserDao.java",
                 ChangeType.MODIFIED,
                 "java",
-                "20-23",
-                "20-23",
+                "20-24",
+                "20-24",
                 sourceContent,
-                "+ String query = \"SELECT * FROM users WHERE name = '\" + username + \"'\";",
+                patchSnippet,
                 sourceContent.length()
         );
 
         AgentInput input = createSampleInput(List.of(file));
 
+        // The evidenceSnippet must be a verbatim substring of sourceContent or patchSnippet
         String modelResponse = """
                 {
                   "findings": [
                     {
-                      "title": "SQL Injection in findByUsername",
-                      "description": "Untrusted username variable concatenated directly into dynamic SQL query statement",
+                      "title": "Unsafe dynamic query construction",
+                      "description": "User-controlled userId is passed to buildQuery without sanitisation",
                       "severity": "CRITICAL",
-                      "confidence": 0.98,
-                      "filePath": "src/main/UserRepository.java",
-                      "startLine": 21,
-                      "endLine": 21,
-                      "evidenceSnippet": "String query = \\"SELECT * FROM users WHERE name = '\\" + username + \\"'\\";",
-                      "reasoningSummary": "Direct string concatenation allows an attacker to alter the query logic and bypass authentication",
-                      "suggestedRemediation": "Use parameterized queries with prepared statements: SELECT * FROM users WHERE name = ?"
+                      "confidence": 0.95,
+                      "filePath": "src/main/java/UserDao.java",
+                      "startLine": 20,
+                      "endLine": 22,
+                      "evidenceSnippet": "String query = buildQuery(userId);",
+                      "reasoningSummary": "Dynamic query construction with user input enables injection attacks",
+                      "suggestedRemediation": "Use a PreparedStatement with parameterised placeholders"
                     }
                   ]
                 }
@@ -101,26 +105,27 @@ class SecurityReviewAgentTest {
         assertThat(result.findings()).hasSize(1);
 
         ReviewFinding finding = result.findings().get(0);
-        assertThat(finding.title()).isEqualTo("SQL Injection in findByUsername");
+        assertThat(finding.title()).isEqualTo("Unsafe dynamic query construction");
         assertThat(finding.severity()).isEqualTo(FindingSeverity.CRITICAL);
-        assertThat(finding.confidence()).isEqualTo(0.98);
-        assertThat(finding.filePath()).isEqualTo("src/main/UserRepository.java");
-        assertThat(finding.startLine()).isEqualTo(21);
-        assertThat(finding.evidenceSnippet()).contains("SELECT * FROM users WHERE name = '");
+        assertThat(finding.confidence()).isEqualTo(0.95);
+        assertThat(finding.filePath()).isEqualTo("src/main/java/UserDao.java");
+        assertThat(finding.startLine()).isEqualTo(20);
+        assertThat(finding.endLine()).isEqualTo(22);
+        assertThat(finding.evidenceSnippet()).isEqualTo("String query = buildQuery(userId);");
         assertThat(finding.verificationStatus()).isEqualTo(VerificationStatus.UNVERIFIED);
     }
 
     @Test
-    void cleanPullRequestReturnsZeroFindingsCleanly() {
+    void handlesEmptyFindingsResponse() {
         AgentContextFile file = new AgentContextFile(
-                "src/main/Readme.md",
+                "src/main/java/SafeService.java",
                 ChangeType.MODIFIED,
-                "markdown",
-                "1-2",
-                "1-2",
-                "# Documentation update",
-                "+ # Documentation update",
-                25
+                "java",
+                "1-5",
+                "1-5",
+                "int x = 1;",
+                "+ int x = 1;",
+                10
         );
 
         AgentInput input = createSampleInput(List.of(file));
@@ -131,6 +136,40 @@ class SecurityReviewAgentTest {
         AgentResult result = agent.execute(input).join();
 
         assertThat(result.status()).isEqualTo(AgentExecutionStatus.SUCCESS);
+        assertThat(result.agentType()).isEqualTo(AgentType.SECURITY);
+        assertThat(result.agentId()).isEqualTo(SecurityReviewAgent.AGENT_ID);
+        assertThat(result.findings()).isEmpty();
+        assertThat(result.errorMessage()).isNull();
+    }
+
+    @Test
+    void propagatesTimeoutFailure() {
+        // AbstractLlmReviewAgent maps all throwables — including timeout / deadline
+        // exceptions — to AgentResult.failure() with status FAILED.  There is no
+        // ErrorKind enum; LlmException is a plain RuntimeException.
+        AgentContextFile file = new AgentContextFile(
+                "src/main/java/App.java",
+                ChangeType.MODIFIED,
+                "java",
+                "1-2",
+                "1-2",
+                "code",
+                "code",
+                4
+        );
+
+        AgentInput input = createSampleInput(List.of(file));
+
+        when(mockLlm.chatCompletion(anyString(), anyString()))
+                .thenReturn(CompletableFuture.failedFuture(
+                        new LlmException("DEADLINE_EXCEEDED: inference timed out after 30000ms")));
+
+        AgentResult result = agent.execute(input).join();
+
+        assertThat(result.status()).isEqualTo(AgentExecutionStatus.FAILED);
+        assertThat(result.agentType()).isEqualTo(AgentType.SECURITY);
+        assertThat(result.agentId()).isEqualTo(SecurityReviewAgent.AGENT_ID);
+        assertThat(result.errorMessage()).contains("DEADLINE_EXCEEDED");
         assertThat(result.findings()).isEmpty();
     }
 }

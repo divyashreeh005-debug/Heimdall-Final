@@ -21,14 +21,14 @@ public interface AgentExecutionRepository extends JpaRepository<AgentExecutionEn
 
     @Modifying
     @Query("""
-        UPDATE AgentExecutionEntity e
-        SET e.status = :status,
-            e.completedAt = :completedAt,
-            e.durationMs = :durationMs,
-            e.errorMessage = :errorMessage,
-            e.findingsCount = :findingsCount
-        WHERE e.id = :id AND e.status = :expectedStatus
-    """)
+                UPDATE AgentExecutionEntity e
+                SET e.status = :status,
+                    e.completedAt = :completedAt,
+                    e.durationMs = :durationMs,
+                    e.errorMessage = :errorMessage,
+                    e.findingsCount = :findingsCount
+                WHERE e.id = :id AND e.status = :expectedStatus
+            """)
     int updateExecutionIfStatusMatches(
             @Param("id") UUID id,
             @Param("status") AgentExecutionStatus status,
@@ -36,6 +36,9 @@ public interface AgentExecutionRepository extends JpaRepository<AgentExecutionEn
             @Param("durationMs") Long durationMs,
             @Param("errorMessage") String errorMessage,
             @Param("findingsCount") int findingsCount,
-            @Param("expectedStatus") AgentExecutionStatus expectedStatus
-    );
+            @Param("expectedStatus") AgentExecutionStatus expectedStatus);
+
+    @Modifying
+    @Query("DELETE FROM AgentExecutionEntity a WHERE a.job.id = :jobId")
+    void deleteByJobId(@Param("jobId") UUID jobId);
 }

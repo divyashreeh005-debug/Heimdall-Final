@@ -7,7 +7,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-public class HeimdallUserPrincipal implements Serializable {
+public class HeimdallUserPrincipal implements Serializable, java.security.Principal {
 
     private final UUID userId;
     private final String username;
@@ -29,6 +29,17 @@ public class HeimdallUserPrincipal implements Serializable {
                     .map(String::toLowerCase)
                     .collect(Collectors.toUnmodifiableSet());
         }
+    }
+
+    /**
+     * Implemented so that Spring Session's {@code JdbcIndexedSessionRepository}
+     * uses this short identifier when populating SPRING_SESSION.PRINCIPAL_NAME
+     * (VARCHAR(100)) instead of falling back to toString(), which includes
+     * the full repository list and exceeds the column width.
+     */
+    @Override
+    public String getName() {
+        return username;
     }
 
     public UUID getUserId() {

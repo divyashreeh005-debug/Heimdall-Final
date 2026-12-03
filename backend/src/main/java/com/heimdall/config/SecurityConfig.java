@@ -65,7 +65,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/csrf",
                     "/api/v1/system/**", "/api/v1/webhooks/github", "/actuator/health",
                     "/actuator/health/**", "/actuator/info").permitAll()
-                .requestMatchers("/api/v1/auth/**", "/api/v1/github/**", "/api/v1/jobs/**", "/api/v1/repositories/**").authenticated()
+                .requestMatchers("/api/v1/auth/**", "/api/v1/github/**", "/api/v1/jobs/**", "/api/v1/repositories/**", "/api/v1/analytics/**").authenticated()
                 .anyRequest().denyAll())
             .addFilterBefore(requestIdFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();

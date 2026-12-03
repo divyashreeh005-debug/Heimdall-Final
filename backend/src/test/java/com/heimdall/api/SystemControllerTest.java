@@ -11,7 +11,9 @@ import com.heimdall.api.dto.SystemReadinessResponse;
 import com.heimdall.common.ComponentStatus;
 import com.heimdall.config.HeimdallProperties;
 import com.heimdall.config.SecurityConfig;
+import com.heimdall.security.ApiKeyAuthenticationFilter;
 import com.heimdall.security.RequestIdFilter;
+import com.heimdall.security.SecurityErrorHandlers;
 import com.heimdall.service.SystemHealthService;
 import java.time.Instant;
 import java.util.List;
@@ -24,7 +26,12 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(controllers = SystemController.class)
-@Import({SecurityConfig.class, RequestIdFilter.class, com.heimdall.security.ApiKeyAuthenticationFilter.class})
+@Import({
+        SecurityConfig.class,
+        RequestIdFilter.class,
+        ApiKeyAuthenticationFilter.class,
+        SecurityErrorHandlers.class
+})
 @EnableConfigurationProperties(HeimdallProperties.class)
 class SystemControllerTest {
 
@@ -43,8 +50,7 @@ class SystemControllerTest {
                 ComponentStatus.UP,
                 Instant.parse("2026-01-01T00:00:00Z"),
                 List.of(new HealthCheckDto("application", ComponentStatus.UP, "Process is running")),
-                List.of()
-        ));
+                List.of()));
 
         mockMvc.perform(get("/api/v1/system/health"))
                 .andExpect(status().isOk())
@@ -65,8 +71,8 @@ class SystemControllerTest {
         when(systemHealthService.getReadiness()).thenReturn(new SystemReadinessResponse(
                 ComponentStatus.DOWN,
                 Instant.parse("2026-01-01T00:00:00Z"),
-                List.of(new HealthCheckDto("database", ComponentStatus.DOWN, "Database is not reachable"))
-        ));
+                List.of(new HealthCheckDto("database", ComponentStatus.DOWN,
+                        "Database is not reachable"))));
 
         mockMvc.perform(get("/api/v1/system/ready"))
                 .andExpect(status().isServiceUnavailable())
@@ -74,8 +80,11 @@ class SystemControllerTest {
     }
 
     @Test
-    void unknownApiPathIsDenied() throws Exception {
+    void unknownApiPathReturns401ForUnauthenticatedRequests() throws Exception {
+        // Unauthenticated requests to denyAll()-matched paths hit the AuthenticationEntryPoint
+        // (401), not the AccessDeniedHandler (403). Authenticated requests would get 403.
         mockMvc.perform(get("/api/v1/reviews"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
     }
 }

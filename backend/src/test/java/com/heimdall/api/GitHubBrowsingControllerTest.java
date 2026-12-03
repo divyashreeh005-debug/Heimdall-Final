@@ -55,13 +55,15 @@ class GitHubBrowsingControllerTest {
         assertThat(result.getFirst().accountType()).isEqualTo("Organization");
     }
 
-    @Test
-    void refusesInstallationNotOwnedByConfiguredApp() throws Exception {
+        @Test
+    void refusesInstallationNotOwnedByConfiguredApp() {
         when(apiClient.listAppInstallations()).thenReturn(List.of());
 
+        // The controller deliberately returns a generic message so that callers
+        // cannot probe for existence of installations on other apps.
         assertThatThrownBy(() -> controller.listInstallationRepositories(999))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("The installation does not belong to the configured GitHub App");
+                .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 404);
     }
 
     @Test
