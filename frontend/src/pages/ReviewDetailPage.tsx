@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { fetchReviewResult, fetchRiskAssessmentHistory } from "../api/client";
+import { fetchReviewResult, fetchRiskAssessmentHistory, retryReviewJob } from "../api/client";
 import {
   ApiClientError,
   FindingSeverity,
   ReviewFinding,
   ReviewResult,
-  RiskAssessment
+  ReviewStatus,
+  RiskAssessment,
 } from "../api/types";
 import { Badge } from "../components/ui/Badge";
 import { Card } from "../components/ui/Card";
@@ -29,7 +30,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Terminal
+  Terminal,
 } from "lucide-react";
 
 type LoadState = "loading" | "success" | "error" | "not_found";
@@ -44,68 +45,68 @@ const RULE_EXPLANATIONS: Record<string, RuleExplanation> = {
   RULE_BLOCK_STALE_COMMIT: {
     title: "Stale Commit SHA Guard",
     category: "BLOCK",
-    description: "The evaluated commit does not match the active PR head commit. Review is stale; merge is blocked until re-evaluated against PR head."
+    description: "The evaluated commit does not match the active PR head commit. Review is stale; merge is blocked until re-evaluated against PR head.",
   },
   RULE_BLOCK_STALE_FINDING_VERIFICATION: {
     title: "Stale Finding Verification Guard",
     category: "BLOCK",
-    description: "A candidate finding's verification was executed against a different commit SHA than the review job head. Re-verification required."
+    description: "A candidate finding's verification was executed against a different commit SHA than the review job head. Re-verification required.",
   },
   RULE_BLOCK_VERIFIED_CRITICAL: {
     title: "Verified Critical Defect Guard",
     category: "BLOCK",
-    description: "At least one critical defect has been independently verified in repository pull request changes."
+    description: "At least one critical defect has been independently verified in repository pull request changes.",
   },
   RULE_BLOCK_VERIFIED_SECURITY: {
     title: "Verified Security Vulnerability Guard",
     category: "BLOCK",
-    description: "At least one high-severity security vulnerability has been verified in repository pull request changes."
+    description: "At least one high-severity security vulnerability has been verified in repository pull request changes.",
   },
   RULE_REVIEW_VERIFIED_DEFECT: {
     title: "Verified Non-Blocking Defect",
     category: "REVIEW",
-    description: "Verified defects of medium or non-security high severity detected. Engineering review required prior to merge."
+    description: "Verified defects of medium or non-security high severity detected. Engineering review required prior to merge.",
   },
   RULE_REVIEW_UNVERIFIED_HIGH_RISK: {
     title: "Unverified High-Risk Candidate",
     category: "REVIEW",
-    description: "Critical or high-severity candidate findings could not be verified automatically. Human inspection required."
+    description: "Critical or high-severity candidate findings could not be verified automatically. Human inspection required.",
   },
   RULE_REVIEW_UNVERIFIED_MEDIUM_RISK: {
     title: "Unverified Medium-Risk Candidate",
     category: "REVIEW",
-    description: "Medium-severity candidate findings pending verification. Engineering review recommended."
+    description: "Medium-severity candidate findings pending verification. Engineering review recommended.",
   },
   RULE_REVIEW_UNVERIFIED_LOW_RISK: {
     title: "Unverified Low-Risk Candidate (Fail-Closed)",
     category: "REVIEW",
-    description: "Low-severity candidate finding detected without verification confirmation. Fails closed to engineering review."
+    description: "Low-severity candidate finding detected without verification confirmation. Fails closed to engineering review.",
   },
   RULE_REVIEW_MISSING_VERIFICATION: {
     title: "Missing Finding Verification (Fail-Closed)",
     category: "REVIEW",
-    description: "One or more findings lack verification records. Fails closed to engineering review."
+    description: "One or more findings lack verification records. Fails closed to engineering review.",
   },
   RULE_REVIEW_INVALID_SEVERITY: {
     title: "Invalid Severity (Fail-Closed)",
     category: "REVIEW",
-    description: "Finding severity is missing or invalid. Integrity check failed; engineering review required."
+    description: "Finding severity is missing or invalid. Integrity check failed; engineering review required.",
   },
   RULE_REVIEW_CONTEXT_TRUNCATED: {
     title: "Context Completeness Guard",
     category: "REVIEW",
-    description: "Repository context was missing or truncated. Complete verification coverage cannot be guaranteed."
+    description: "Repository context was missing or truncated. Complete verification coverage cannot be guaranteed.",
   },
   RULE_REVIEW_AGENT_INCOMPLETE: {
     title: "Agent Execution Integrity Guard",
     category: "REVIEW",
-    description: "One or more required agents failed, timed out, or reported inconsistent findings count."
+    description: "One or more required agents failed, timed out, or reported inconsistent findings count.",
   },
   RULE_MERGE_CLEAN_VERIFIED: {
     title: "Clean Verified Pull Request",
     category: "MERGE",
-    description: "All required review agents completed successfully, context is complete, and no blocking or unverified issues were detected."
-  }
+    description: "All required review agents completed successfully, context is complete, and no blocking or unverified issues were detected.",
+  },
 };
 
 export function ReviewDetailPage() {
@@ -115,21 +116,31 @@ export function ReviewDetailPage() {
   const [result, setResult] = useState<ReviewResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
 
-  // Filters
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
   const [agentFilter, setAgentFilter] = useState<string>("ALL");
   const [fileFilter, setFileFilter] = useState<string>("ALL");
 
-  // Risk History & Explainability
   const [riskHistory, setRiskHistory] = useState<RiskAssessment[]>([]);
   const [showRiskHistory, setShowRiskHistory] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-  const [selectedHistoricalAssessment, setSelectedHistoricalAssessment] = useState<RiskAssessment | null>(null);
+  const [selectedHistoricalAssessment, setSelectedHistoricalAssessment] =
+    useState<RiskAssessment | null>(null);
   const [expandedRules, setExpandedRules] = useState<Record<string, boolean>>({});
 
+  const getAgentName = (type: string) => {
+    switch (type) {
+      case "BUG": return "Bug Detection Agent";
+      case "SECURITY": return "Security Review Agent";
+      case "TEST_ADEQUACY": return "Test Adequacy Agent";
+      case "IMPACT": return "Impact Analysis Agent";
+      default: return type;
+    }
+  };
+
   const toggleRuleExpand = (ruleId: string) => {
-    setExpandedRules(prev => ({ ...prev, [ruleId]: !prev[ruleId] }));
+    setExpandedRules((prev) => ({ ...prev, [ruleId]: !prev[ruleId] }));
   };
 
   const toggleRiskHistory = async () => {
@@ -144,7 +155,7 @@ export function ReviewDetailPage() {
         setIsLoadingHistory(false);
       }
     }
-    setShowRiskHistory(prev => !prev);
+    setShowRiskHistory((prev) => !prev);
   };
 
   const loadData = async (background = false) => {
@@ -185,7 +196,6 @@ export function ReviewDetailPage() {
     void loadData(false);
   }, [jobId]);
 
-  // Auto-refresh when job is still in progress
   useEffect(() => {
     if (!result) return;
     if (result.jobStatus === "IN_PROGRESS" || result.jobStatus === "QUEUED") {
@@ -196,20 +206,34 @@ export function ReviewDetailPage() {
     }
   }, [result]);
 
-  const severityTone = (severity: FindingSeverity): "danger" | "warning" | "neutral" => {
+  const handleRetry = async () => {
+    if (!result) return;
+    setIsRetrying(true);
+    try {
+      await retryReviewJob(result.jobId);
+      await loadData(false);
+    } catch (err) {
+      console.error("Retry failed", err);
+    } finally {
+      setIsRetrying(false);
+    }
+  };
+
+  const severityTone = (
+    severity: FindingSeverity
+  ): "danger" | "warning" | "neutral" => {
     switch (severity) {
       case "CRITICAL":
       case "HIGH":
         return "danger";
       case "MEDIUM":
         return "warning";
-      case "LOW":
       default:
         return "neutral";
     }
   };
 
-  const reviewStatusTone = (status: ReviewResult["reviewStatus"]) => {
+  const reviewStatusTone = (status: ReviewStatus) => {
     switch (status) {
       case "COMPLETED":
         return "success";
@@ -217,7 +241,6 @@ export function ReviewDetailPage() {
       case "IN_PROGRESS":
       case "QUEUED":
         return "warning";
-      case "FAILED":
       default:
         return "danger";
     }
@@ -253,10 +276,12 @@ export function ReviewDetailPage() {
     severityFilter !== "ALL" || agentFilter !== "ALL" || fileFilter !== "ALL";
 
   const currentRisk = result?.riskAssessment;
+  const canRetry =
+    result &&
+    (result.reviewStatus === "FAILED" || result.reviewStatus === "PARTIALLY_FAILED");
 
   return (
     <div className="space-y-6 max-w-7xl">
-      {/* Navigation Header */}
       <div className="flex items-center justify-between">
         <Link
           to="/jobs"
@@ -266,20 +291,33 @@ export function ReviewDetailPage() {
           <span>Back to review jobs</span>
         </Link>
         {result && (
-          <button
-            onClick={() => void loadData(true)}
-            disabled={isRefreshing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-ink-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-ink-700 transition-colors disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-accent" : "text-slate-400"}`}
-            />
-            <span>{isRefreshing ? "Refreshing..." : "Refresh"}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {canRetry && (
+              <button
+                onClick={handleRetry}
+                disabled={isRetrying}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-accent bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20 transition-colors disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRetrying ? "animate-spin" : ""}`}
+                />
+                <span>{isRetrying ? "Re-running..." : "Re-run Review"}</span>
+              </button>
+            )}
+            <button
+              onClick={() => void loadData(true)}
+              disabled={isRefreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-ink-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-ink-700 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-accent" : "text-slate-400"}`}
+              />
+              <span>{isRefreshing ? "Refreshing..." : "Refresh"}</span>
+            </button>
+          </div>
         )}
       </div>
 
-      {/* Loading State */}
       {state === "loading" && (
         <Card title="Review Status">
           <div className="flex flex-col items-center justify-center py-12 text-center space-y-3">
@@ -294,7 +332,6 @@ export function ReviewDetailPage() {
         </Card>
       )}
 
-      {/* Not Found State */}
       {state === "not_found" && (
         <Card title="Job Not Found" action={<Badge tone="danger">404</Badge>}>
           <div className="rounded-lg border border-dashed border-slate-800 p-8 text-center space-y-3">
@@ -316,7 +353,6 @@ export function ReviewDetailPage() {
         </Card>
       )}
 
-      {/* Error State */}
       {state === "error" && (
         <Card title="Review Load Error" action={<Badge tone="danger">ERROR</Badge>}>
           <div className="rounded-lg border border-rose-900/40 bg-rose-950/20 p-6 space-y-3">
@@ -338,10 +374,8 @@ export function ReviewDetailPage() {
         </Card>
       )}
 
-      {/* Successful Review View */}
       {state === "success" && result && (
         <>
-          {/* Review Overview Banner */}
           <div className="rounded-xl border border-slate-800 bg-ink-900 p-6 space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
               <div>
@@ -380,7 +414,6 @@ export function ReviewDetailPage() {
               </div>
             </div>
 
-            {/* Commits and Timing Metadata */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs font-mono">
               <div className="space-y-1">
                 <span className="text-slate-500 uppercase tracking-wider text-[10px]">Head Commit</span>
@@ -417,27 +450,24 @@ export function ReviewDetailPage() {
             </div>
           </div>
 
-          {/* Phase 3 Milestone 3.4: Deterministic Risk Assessment & Decision Explainability */}
           {result.riskAssessment ? (
             <div
-              className={`rounded-xl border p-5 space-y-4 ${
-                result.riskAssessment.decision === "BLOCK"
-                  ? "border-rose-800/80 bg-rose-950/20"
-                  : result.riskAssessment.decision === "REVIEW"
+              className={`rounded-xl border p-5 space-y-4 ${result.riskAssessment.decision === "BLOCK"
+                ? "border-rose-800/80 bg-rose-950/20"
+                : result.riskAssessment.decision === "REVIEW"
                   ? "border-amber-700/80 bg-amber-950/20"
                   : "border-emerald-700/80 bg-emerald-950/20"
-              }`}
+                }`}
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
                 <div className="flex items-center gap-3">
                   <div
-                    className={`p-2 rounded-lg border ${
-                      result.riskAssessment.decision === "BLOCK"
-                        ? "bg-rose-900/40 border-rose-700 text-rose-300"
-                        : result.riskAssessment.decision === "REVIEW"
+                    className={`p-2 rounded-lg border ${result.riskAssessment.decision === "BLOCK"
+                      ? "bg-rose-900/40 border-rose-700 text-rose-300"
+                      : result.riskAssessment.decision === "REVIEW"
                         ? "bg-amber-900/40 border-amber-700 text-amber-300"
                         : "bg-emerald-900/40 border-emerald-700 text-emerald-300"
-                    }`}
+                      }`}
                   >
                     {result.riskAssessment.decision === "BLOCK" ? (
                       <ShieldAlert className="h-5 w-5" />
@@ -458,13 +488,12 @@ export function ReviewDetailPage() {
                     </div>
                     <div className="flex items-center gap-2.5 mt-0.5">
                       <h3
-                        className={`text-xl font-bold tracking-tight ${
-                          result.riskAssessment.decision === "BLOCK"
-                            ? "text-rose-300"
-                            : result.riskAssessment.decision === "REVIEW"
+                        className={`text-xl font-bold tracking-tight ${result.riskAssessment.decision === "BLOCK"
+                          ? "text-rose-300"
+                          : result.riskAssessment.decision === "REVIEW"
                             ? "text-amber-300"
                             : "text-emerald-300"
-                        }`}
+                          }`}
                       >
                         {result.riskAssessment.decision}
                       </h3>
@@ -502,7 +531,6 @@ export function ReviewDetailPage() {
                 </div>
               </div>
 
-              {/* Decision Reasons */}
               <div className="space-y-1.5">
                 <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
                   Decision Rationale & Triggers
@@ -517,7 +545,6 @@ export function ReviewDetailPage() {
                 </ul>
               </div>
 
-              {/* Explainability: Detailed Rule Explanations */}
               {result.riskAssessment.appliedRuleIdentifiers.length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-slate-800/60">
                   <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
@@ -539,8 +566,8 @@ export function ReviewDetailPage() {
                                   exp?.category === "BLOCK"
                                     ? "danger"
                                     : exp?.category === "REVIEW"
-                                    ? "warning"
-                                    : "success"
+                                      ? "warning"
+                                      : "success"
                                 }
                               >
                                 RULE
@@ -574,7 +601,6 @@ export function ReviewDetailPage() {
                 </div>
               )}
 
-              {/* Explainability: Contributing Findings Breakdown */}
               {result.riskAssessment.contributingFindingIds.length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-slate-800/60">
                   <div className="flex items-center justify-between">
@@ -619,7 +645,6 @@ export function ReviewDetailPage() {
                 </div>
               )}
 
-              {/* Risk Assessment History Timeline */}
               {showRiskHistory && (
                 <div className="pt-3 border-t border-slate-800/80 space-y-3">
                   <div className="flex items-center justify-between">
@@ -649,13 +674,12 @@ export function ReviewDetailPage() {
                         return (
                           <div
                             key={hist.id}
-                            className={`p-3 rounded-lg border text-xs font-mono transition-colors ${
-                              isCurrent
-                                ? "border-accent/40 bg-ink-900"
-                                : isSelectedForCompare
+                            className={`p-3 rounded-lg border text-xs font-mono transition-colors ${isCurrent
+                              ? "border-accent/40 bg-ink-900"
+                              : isSelectedForCompare
                                 ? "border-amber-500/50 bg-ink-900"
                                 : "border-slate-800 bg-ink-950/70 hover:border-slate-700"
-                            }`}
+                              }`}
                           >
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
@@ -664,13 +688,12 @@ export function ReviewDetailPage() {
                                   {isCurrent ? "CURRENT" : "HISTORICAL"}
                                 </Badge>
                                 <span
-                                  className={`font-bold ${
-                                    hist.decision === "BLOCK"
-                                      ? "text-rose-300"
-                                      : hist.decision === "REVIEW"
+                                  className={`font-bold ${hist.decision === "BLOCK"
+                                    ? "text-rose-300"
+                                    : hist.decision === "REVIEW"
                                       ? "text-amber-300"
                                       : "text-emerald-300"
-                                  }`}
+                                    }`}
                                 >
                                   {hist.decision}
                                 </span>
@@ -696,7 +719,6 @@ export function ReviewDetailPage() {
                               </div>
                             </div>
 
-                            {/* Comparison Diff Box */}
                             {isSelectedForCompare && (
                               <div className="mt-3 p-3 rounded border border-slate-700 bg-ink-900 space-y-2 text-xs">
                                 <div className="text-slate-300 font-semibold text-[11px] uppercase tracking-wider">
@@ -760,7 +782,6 @@ export function ReviewDetailPage() {
             </div>
           ) : null}
 
-          {/* Review Still Processing Notification */}
           {(result.jobStatus === "IN_PROGRESS" || result.jobStatus === "QUEUED") && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-4 flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -778,7 +799,6 @@ export function ReviewDetailPage() {
             </div>
           )}
 
-          {/* Partial Agent Failure Callout */}
           {result.reviewStatus === "PARTIALLY_FAILED" && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-4 space-y-2">
               <div className="flex items-center gap-2 text-amber-200 font-medium text-sm">
@@ -792,24 +812,21 @@ export function ReviewDetailPage() {
             </div>
           )}
 
-          {/* Agent Execution Section */}
           <div className="grid gap-4 md:grid-cols-2">
             {result.executions.map((exec) => {
-              const isBug = exec.agentType === "BUG";
               const isSuccess = exec.status === "SUCCESS";
               const isFailed = exec.status === "FAILED" || exec.status === "TIMED_OUT";
 
               return (
                 <div
                   key={exec.id}
-                  className={`rounded-xl border p-4 space-y-3 bg-ink-900 ${
-                    isFailed ? "border-rose-900/50" : "border-slate-800"
-                  }`}
+                  className={`rounded-xl border p-4 space-y-3 bg-ink-900 ${isFailed ? "border-rose-900/50" : "border-slate-800"
+                    }`}
                 >
                   <div className="flex items-start justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-lg bg-ink-800 border border-slate-700/60">
-                        {isBug ? (
+                        {exec.agentType === "BUG" ? (
                           <Bot className="h-4 w-4 text-accent" />
                         ) : (
                           <Shield className="h-4 w-4 text-cyan-400" />
@@ -817,7 +834,7 @@ export function ReviewDetailPage() {
                       </div>
                       <div>
                         <h3 className="text-sm font-medium text-white">
-                          {isBug ? "Bug Detection Agent" : "Security Review Agent"}
+                          {getAgentName(exec.agentType)}
                         </h3>
                         <p className="text-xs font-mono text-slate-400">{exec.agentId}</p>
                       </div>
@@ -844,7 +861,6 @@ export function ReviewDetailPage() {
             })}
           </div>
 
-          {/* Context Retrieval Summary */}
           <div className="rounded-xl border border-slate-800 bg-ink-900 p-4 flex flex-wrap items-center justify-between gap-4 text-xs font-mono text-slate-400">
             <div className="flex items-center gap-4">
               <span>Files Changed: {result.contextSummary.totalFilesChanged}</span>
@@ -860,7 +876,6 @@ export function ReviewDetailPage() {
             )}
           </div>
 
-          {/* Findings Header & Filtering */}
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
               <div>
@@ -876,7 +891,6 @@ export function ReviewDetailPage() {
                 </p>
               </div>
 
-              {/* Metrics Summary Counters */}
               <div className="flex items-center gap-2 font-mono text-xs">
                 {result.metrics.criticalCount > 0 && (
                   <span className="rounded bg-rose-950/40 border border-rose-800/50 px-2 py-0.5 text-rose-300">
@@ -901,14 +915,12 @@ export function ReviewDetailPage() {
               </div>
             </div>
 
-            {/* Filter Bar */}
             <div className="flex flex-wrap items-center gap-3 bg-ink-900/60 border border-slate-800/80 rounded-lg p-3 text-xs">
               <div className="flex items-center gap-1.5 text-slate-400 font-medium">
                 <Filter className="h-3.5 w-3.5 text-slate-500" />
                 <span>Filter:</span>
               </div>
 
-              {/* Severity Filter */}
               <select
                 aria-label="Filter by severity"
                 value={severityFilter}
@@ -923,7 +935,6 @@ export function ReviewDetailPage() {
                 <option value="INFO">Info</option>
               </select>
 
-              {/* Agent Filter */}
               <select
                 aria-label="Filter by agent"
                 value={agentFilter}
@@ -933,9 +944,10 @@ export function ReviewDetailPage() {
                 <option value="ALL">All Agents</option>
                 <option value="BUG">Bug Detection Agent</option>
                 <option value="SECURITY">Security Review Agent</option>
+                <option value="TEST_ADEQUACY">Test Adequacy Agent</option>
+                <option value="IMPACT">Impact Analysis Agent</option>
               </select>
 
-              {/* File Filter */}
               {result.affectedFiles.length > 0 && (
                 <select
                   aria-label="Filter by file"
@@ -962,7 +974,6 @@ export function ReviewDetailPage() {
               )}
             </div>
 
-            {/* Zero Findings in Entire Review */}
             {result.findings.length === 0 && (
               <div className="rounded-xl border border-dashed border-slate-800 bg-ink-900/40 p-10 text-center space-y-2">
                 <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-400" />
@@ -974,7 +985,6 @@ export function ReviewDetailPage() {
               </div>
             )}
 
-            {/* Filtered Out to Zero Findings */}
             {result.findings.length > 0 && filteredFindings.length === 0 && (
               <div className="rounded-xl border border-dashed border-slate-800 bg-ink-900/40 p-8 text-center space-y-2">
                 <Filter className="mx-auto h-6 w-6 text-slate-600" />
@@ -993,7 +1003,6 @@ export function ReviewDetailPage() {
               </div>
             )}
 
-            {/* Render Findings */}
             <div className="space-y-4">
               {filteredFindings.map((finding) => (
                 <div
@@ -1001,13 +1010,14 @@ export function ReviewDetailPage() {
                   id={`finding-${finding.id}`}
                   className="rounded-xl border border-slate-800 bg-ink-900 overflow-hidden shadow-sm hover:border-slate-700 transition-colors"
                 >
-                  {/* Finding Card Header */}
                   <div className="p-4 border-b border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge tone={severityTone(finding.severity)}>{finding.severity}</Badge>
                         <Badge tone="neutral">
-                          {finding.agentType === "BUG" ? "BUG DETECTION" : "SECURITY"}
+                          {finding.agentType === "BUG"
+                            ? "BUG DETECTION"
+                            : finding.agentType.replace("_", " ")}
                         </Badge>
                         <Badge tone={verificationStatusTone(finding.verificationStatus)}>
                           {finding.verificationStatus}
@@ -1026,9 +1036,7 @@ export function ReviewDetailPage() {
                     </div>
                   </div>
 
-                  {/* Finding Body */}
                   <div className="p-4 space-y-4 text-sm">
-                    {/* Description & Reasoning */}
                     <div>
                       <p className="text-slate-200">{finding.description}</p>
                       {finding.reasoningSummary && finding.reasoningSummary !== finding.description && (
@@ -1039,7 +1047,6 @@ export function ReviewDetailPage() {
                       )}
                     </div>
 
-                    {/* Grounded Evidence Snippet */}
                     {finding.evidenceSnippet && (
                       <div className="space-y-1">
                         <div className="flex items-center gap-1 text-[11px] font-mono uppercase tracking-wider text-slate-500">
@@ -1052,7 +1059,6 @@ export function ReviewDetailPage() {
                       </div>
                     )}
 
-                    {/* Suggested Remediation */}
                     {finding.suggestedRemediation && (
                       <div className="rounded-lg border border-accent/20 bg-accent/5 p-3 space-y-1">
                         <div className="flex items-center gap-1 text-xs font-semibold text-accent">

@@ -1,225 +1,303 @@
-import { ApiClientError, ConnectedRepository, ReviewFinding, ReviewJob, ReviewResult, RiskAssessment, SystemHealth, SystemReadiness } from "./types";
-import type { ApiErrorBody } from "./types";
+export * from "./types";
 
-export function getApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  return configured && configured.trim().length > 0 ? configured.replace(/\/$/, "") : "";
-}
+import {
+  ApiClientError,
+  AuthResponse,
+  ConnectedRepository,
+  ConnectGitHubResponse,
+  CurrentUser,
+  GitHubInstallation,
+  GitHubPullRequest,
+  GitHubPullRequestFile,
+  GitHubRepository,
+  LoginRequest,
+  ReviewJob,
+  ReviewResult,
+  RiskAssessment,
+  SystemHealth,
+  SystemReadiness,
+  TriggerReviewRequest,
+} from "./types";
 
-/* ------------------------------------------------------------------------------------------------
- * Transport
- *
- * Every call goes through request(), which gives the whole app one behaviour for:
- *  - session cookie (credentials: include)
- *  - CSRF: state-changing calls send X-XSRF-TOKEN; the token is cached and transparently refreshed
- *    once if the backend reports CSRF_INVALID (for example after the session cookie was cleared)
- *  - errors: the backend's ApiErrorResponse is parsed into ApiClientError (message, code, fieldErrors)
- *  - expired sessions: a 401 on a data call notifies the auth layer so the user is sent to sign in
- * ---------------------------------------------------------------------------------------------- */
+// ============================================================================
+// CSRF / Unauthorized Handlers
+// ============================================================================
 
-type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-
-interface RequestOptions {
-  method?: HttpMethod;
-  body?: unknown;
-  /** Set for calls where a 401 is an expected answer (current user probe, sign-in, sign-out). */
-  skipUnauthorizedHandler?: boolean;
-}
-
+let csrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
-let csrfTokenCache: string | null = null;
 
-/** Registered once by the auth provider; invoked when an authenticated call comes back 401. */
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
 export function resetCsrfToken(): void {
-  csrfTokenCache = null;
+  csrfToken = null;
 }
 
-function fallbackMessage(status: number): string {
-  if (status === 401) return "Your session has expired. Please sign in again.";
-  if (status === 403) return "You do not have access to this resource.";
-  if (status === 404) return "The requested resource was not found.";
-  if (status === 429) return "Too many requests. Please wait a moment and try again.";
-  if (status >= 500) return "The server ran into a problem. Please try again shortly.";
-  return `Request failed with HTTP ${status}`;
-}
-
-async function toApiError(response: Response): Promise<ApiClientError> {
-  let body: Partial<ApiErrorBody> | null = null;
-  try {
-    body = (await response.json()) as Partial<ApiErrorBody>;
-  } catch {
-    /* empty or non-JSON body */
+export async function fetchCsrfToken(): Promise<string> {
+  const res = await fetch("/api/v1/auth/csrf", { credentials: "include" });
+  if (!res.ok) {
+    throw new ApiClientError("Failed to fetch CSRF token", res.status);
   }
-  const message = typeof body?.message === "string" && body.message.trim() ? body.message : fallbackMessage(response.status);
-  const fieldErrors = body && typeof body.fieldErrors === "object" && body.fieldErrors !== null ? body.fieldErrors : undefined;
-  return new ApiClientError(message, response.status, { code: typeof body?.error === "string" ? body.error : undefined, fieldErrors });
+  csrfToken = await res.text();
+  return csrfToken;
 }
 
-async function send(path: string, init: RequestInit): Promise<Response> {
-  try {
-    return await fetch(`${getApiBaseUrl()}${path}`, init);
-  } catch {
-    throw new ApiClientError("Cannot reach the HEIMDALL API. Check your connection and that the backend is running.", 0, { code: "NETWORK_ERROR" });
+// ============================================================================
+// Core Request Wrapper
+// ============================================================================
+
+export async function apiRequest<T = unknown>(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const method = (options.method ?? "GET").toUpperCase();
+  const isStateChanging = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+
+  if (isStateChanging && !csrfToken) {
+    await fetchCsrfToken();
   }
-}
 
-async function fetchCsrfToken(forceRefresh: boolean): Promise<string> {
-  if (csrfTokenCache && !forceRefresh) return csrfTokenCache;
-  const response = await send("/api/v1/auth/csrf", { credentials: "include", headers: { Accept: "text/plain" } });
-  if (!response.ok) throw await toApiError(response);
-  const token = (await response.text()).trim();
-  if (!token) throw new ApiClientError("Unable to initialize a secure session", 500);
-  csrfTokenCache = token;
-  return token;
-}
+  const headers = new Headers(options.headers);
+  if (csrfToken) {
+    headers.set("X-XSRF-TOKEN", csrfToken);
+  }
+  if (options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const method = options.method ?? "GET";
-  const changesState = method !== "GET";
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (options.body !== undefined) headers["Content-Type"] = "application/json";
-    if (changesState) headers["X-XSRF-TOKEN"] = await fetchCsrfToken(attempt > 0);
-
-    const response = await send(path, {
-      method,
-      credentials: "include",
+  let response: Response;
+  try {
+    response = await fetch(`/api/v1${endpoint}`, {
+      ...options,
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      credentials: "include",
     });
-
-    if (response.ok) {
-      return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
-    }
-
-    const error = await toApiError(response);
-    if (changesState && attempt === 0 && error.status === 403 && error.code === "CSRF_INVALID") {
-      csrfTokenCache = null;
-      continue;
-    }
-    if (error.status === 401 && !options.skipUnauthorizedHandler) unauthorizedHandler?.();
-    throw error;
+  } catch {
+    throw new ApiClientError("Unable to reach the HEIMDALL backend.", 0, {
+      code: "NETWORK_ERROR",
+    });
   }
-  throw new ApiClientError("Unable to complete the request", 500);
+
+  if (
+    response.status === 403 ||
+    (response.status === 401 && endpoint === "/auth/login")
+  ) {
+    await fetchCsrfToken();
+    const retryHeaders = new Headers(options.headers);
+    if (csrfToken) retryHeaders.set("X-XSRF-TOKEN", csrfToken);
+    if (options.body && !retryHeaders.has("Content-Type")) {
+      retryHeaders.set("Content-Type", "application/json");
+    }
+    response = await fetch(`/api/v1${endpoint}`, {
+      ...options,
+      headers: retryHeaders,
+      credentials: "include",
+    });
+  }
+
+  if (
+    response.status === 401 &&
+    endpoint !== "/auth/login" &&
+    endpoint !== "/auth/me"
+  ) {
+    unauthorizedHandler?.();
+  }
+
+  if (response.status === 204) {
+    return {} as T;
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  const isJson = contentType.includes("application/json");
+  const body = isJson ? await response.json() : await response.text();
+
+  if (!response.ok) {
+    if (isJson && body && typeof body === "object") {
+      const b = body as {
+        message?: string;
+        error?: string;
+        fieldErrors?: Record<string, string>;
+      };
+      throw new ApiClientError(
+        b.message ?? b.error ?? "Request failed",
+        response.status,
+        { code: b.error, fieldErrors: b.fieldErrors }
+      );
+    }
+    throw new ApiClientError(
+      typeof body === "string" && body.length > 0 ? body : "Request failed",
+      response.status
+    );
+  }
+
+  return body as T;
 }
 
-const getJson = <T>(path: string, options: Omit<RequestOptions, "method" | "body"> = {}) => request<T>(path, options);
-const postJson = <T>(path: string, body?: unknown, options: Omit<RequestOptions, "method" | "body"> = {}) =>
-  request<T>(path, { ...options, method: "POST", body });
+// ============================================================================
+// Auth
+// ============================================================================
 
-const seg = (value: string | number) => encodeURIComponent(String(value));
-
-/* ------------------------------------------------------------------------------------------------
- * System
- * ---------------------------------------------------------------------------------------------- */
-
-export function fetchSystemHealth(): Promise<SystemHealth> {
-  return getJson<SystemHealth>("/api/v1/system/health");
+export function fetchCurrentUser(): Promise<CurrentUser> {
+  return apiRequest<CurrentUser>("/auth/me");
 }
 
-export function fetchSystemReadiness(): Promise<SystemReadiness> {
-  return getJson<SystemReadiness>("/api/v1/system/ready");
-}
-
-/* ------------------------------------------------------------------------------------------------
- * Review jobs
- * ---------------------------------------------------------------------------------------------- */
-
-export function fetchReviewJobs(): Promise<ReviewJob[]> {
-  return getJson<ReviewJob[]>("/api/v1/jobs");
-}
-
-export function fetchConnectedRepositories(): Promise<ConnectedRepository[]> {
-  return getJson<ConnectedRepository[]>("/api/v1/repositories");
-}
-
-export function fetchReviewResult(jobId: string): Promise<ReviewResult> {
-  return getJson<ReviewResult>(`/api/v1/jobs/${seg(jobId)}/review`);
-}
-
-export function fetchJobFindings(jobId: string, severity?: string, agentType?: string): Promise<ReviewFinding[]> {
-  const params = new URLSearchParams();
-  if (severity) params.append("severity", severity);
-  if (agentType) params.append("agentType", agentType);
-  const query = params.toString() ? `?${params.toString()}` : "";
-  return getJson<ReviewFinding[]>(`/api/v1/jobs/${seg(jobId)}/findings${query}`);
-}
-
-export function fetchRiskAssessment(jobId: string): Promise<RiskAssessment> {
-  return getJson<RiskAssessment>(`/api/v1/jobs/${seg(jobId)}/risk`);
-}
-
-export function fetchRiskAssessmentHistory(jobId: string): Promise<RiskAssessment[]> {
-  return getJson<RiskAssessment[]>(`/api/v1/jobs/${seg(jobId)}/risk/history`);
-}
-
-/* ------------------------------------------------------------------------------------------------
- * Authentication
- * ---------------------------------------------------------------------------------------------- */
-
-export interface SessionUser {
-  userId: string;
-  email: string;
-  fullName: string;
-  role: string;
-  connectedInstallationsCount: number;
-}
-
-export function fetchCurrentUser(): Promise<SessionUser> {
-  return getJson<SessionUser>("/api/v1/auth/me", { skipUnauthorizedHandler: true });
-}
-
-export function registerUser(input: { email: string; password: string; fullName: string }): Promise<SessionUser> {
-  return postJson<SessionUser>("/api/v1/auth/register", input, { skipUnauthorizedHandler: true });
-}
-
-export function loginUser(input: { email: string; password: string }): Promise<SessionUser> {
-  return postJson<SessionUser>("/api/v1/auth/login", input, { skipUnauthorizedHandler: true });
+export function loginUser(credentials: LoginRequest): Promise<AuthResponse> {
+  return apiRequest<AuthResponse>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify(credentials),
+  });
 }
 
 export async function logoutUser(): Promise<void> {
   try {
-    await postJson<void>("/api/v1/auth/logout", undefined, { skipUnauthorizedHandler: true });
+    await apiRequest<void>("/auth/logout", { method: "POST" });
   } finally {
-    // The backend clears the session and cookies on logout, so any cached CSRF token is now stale.
     resetCsrfToken();
   }
 }
 
-/* ------------------------------------------------------------------------------------------------
- * GitHub
- * ---------------------------------------------------------------------------------------------- */
+export function registerUser(payload: {
+  email: string;
+  password: string;
+  fullName: string;
+}): Promise<AuthResponse> {
+  return apiRequest<AuthResponse>("/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
 
-export interface GitHubInstallation { id: number; accountLogin: string | null; accountType: string | null; targetType: string | null; repositorySelection: string | null }
-export interface GitHubRepository { id: number; name: string; fullName: string; ownerLogin: string; description: string | null; htmlUrl: string | null; defaultBranch: string; privateRepository: boolean; fork: boolean }
-export interface GitHubPullRequest { id: number; number: number; title: string; state: string; authorLogin: string; htmlUrl: string; baseRef: string; headRef: string; headSha: string; updatedAt: string | null; additions: number; deletions: number; changedFiles: number }
-export interface GitHubPullRequestFile { filename: string; previousFilename: string | null; status: string; additions: number; deletions: number; changes: number; sha: string; patch: string | null }
+// ============================================================================
+// System
+// ============================================================================
+
+export function fetchSystemHealth(): Promise<SystemHealth> {
+  return apiRequest<SystemHealth>("/system/health");
+}
+
+export function fetchSystemReadiness(): Promise<SystemReadiness> {
+  return apiRequest<SystemReadiness>("/system/ready");
+}
+
+// ============================================================================
+// Jobs & Repositories
+// ============================================================================
+
+export function fetchReviewJobs(): Promise<ReviewJob[]> {
+  return apiRequest<ReviewJob[]>("/jobs");
+}
+
+export function fetchConnectedRepositories(): Promise<ConnectedRepository[]> {
+  return apiRequest<ConnectedRepository[]>("/repositories");
+}
+
+export function fetchReviewResult(jobId: string): Promise<ReviewResult> {
+  return apiRequest<ReviewResult>(`/jobs/${jobId}/review`);
+}
+
+export function fetchRiskAssessmentHistory(
+  jobId: string
+): Promise<RiskAssessment[]> {
+  return apiRequest<RiskAssessment[]>(`/jobs/${jobId}/risk/history`);
+}
+
+export function startReview(payload: TriggerReviewRequest): Promise<ReviewJob> {
+  return apiRequest<ReviewJob>("/jobs/trigger", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function retryReviewJob(jobId: string): Promise<ReviewJob> {
+  return apiRequest<ReviewJob>(`/jobs/${jobId}/retry`, {
+    method: "POST",
+  });
+}
+
+// ============================================================================
+// GitHub Integration
+// ============================================================================
+
+export function connectGitHub(): Promise<ConnectGitHubResponse> {
+  return apiRequest<ConnectGitHubResponse>("/auth/github/connect");
+}
 
 export function fetchGitHubInstallations(): Promise<GitHubInstallation[]> {
-  return getJson<GitHubInstallation[]>("/api/v1/github/installations");
+  return apiRequest<GitHubInstallation[]>("/github/installations");
 }
 
-export function fetchInstallationRepositories(installationId: number): Promise<GitHubRepository[]> {
-  return getJson<GitHubRepository[]>(`/api/v1/github/installations/${seg(installationId)}/repositories`);
+export function fetchInstallationRepositories(
+  installationId: number
+): Promise<GitHubRepository[]> {
+  return apiRequest<GitHubRepository[]>(
+    `/github/installations/${installationId}/repositories`
+  );
 }
 
-export function fetchPullRequests(owner: string, repo: string, installationId: number): Promise<GitHubPullRequest[]> {
-  return getJson<GitHubPullRequest[]>(`/api/v1/github/repositories/${seg(owner)}/${seg(repo)}/pull-requests?installationId=${seg(installationId)}`);
+export function fetchPullRequests(
+  owner: string,
+  repo: string,
+  installationId: number
+): Promise<GitHubPullRequest[]> {
+  return apiRequest<GitHubPullRequest[]>(
+    `/github/repositories/${owner}/${repo}/pull-requests?installationId=${installationId}`
+  );
 }
 
-export function fetchPullRequestFiles(owner: string, repo: string, number: number, installationId: number): Promise<GitHubPullRequestFile[]> {
-  return getJson<GitHubPullRequestFile[]>(`/api/v1/github/repositories/${seg(owner)}/${seg(repo)}/pull-requests/${seg(number)}/files?installationId=${seg(installationId)}`);
+export function fetchPullRequestFiles(
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  installationId: number
+): Promise<GitHubPullRequestFile[]> {
+  return apiRequest<GitHubPullRequestFile[]>(
+    `/github/repositories/${owner}/${repo}/pull-requests/${pullNumber}/files?installationId=${installationId}`
+  );
 }
 
-export function connectGitHub(): Promise<{ installUrl: string; state: string }> {
-  return getJson<{ installUrl: string; state: string }>("/api/v1/auth/github/connect");
+export interface ReviewHistoryItem {
+  jobId: string;
+  repositoryFullName: string;
+  prNumber: number;
+  prTitle: string;
+  riskDecision: string | null;
+  status: string;
+  createdAt: string;
+  completedAt: string | null;
 }
 
-export function startReview(input: { installationId: number; owner: string; repo: string; prNumber: number; selectedFiles: string[] }): Promise<ReviewJob> {
-  return postJson<ReviewJob>("/api/v1/jobs/trigger", input);
+export function fetchReviewHistory(): Promise<ReviewHistoryItem[]> {
+  return apiRequest<ReviewHistoryItem[]>("/jobs/history");
+}
+
+// ============================================================================
+// Analytics
+// ============================================================================
+
+export interface AgentPerformanceMetric {
+  totalRuns: number;
+  successRuns: number;
+  avgDurationMs: number;
+}
+
+export interface AnalyticsSummary {
+  totalJobs: number;
+  completedJobs: number;
+  failedJobs: number;
+  averageDurationMs: number;
+  findingsBySeverity: Record<string, number>;
+  findingsByAgent: Record<string, number>;
+  activityHistory: { date: string; jobsCreated: number; findingsCount: number }[];
+  totalFindings: number;
+  verifiedFindings: number;
+  unverifiedFindings: number;
+  rejectedFindings: number;
+  hallucinationRate: number;
+  agentPerformance: Record<string, AgentPerformanceMetric>;
+  riskDecisions: Record<string, number>;
+}
+
+export function fetchAnalyticsSummary(): Promise<AnalyticsSummary> {
+  return apiRequest<AnalyticsSummary>("/analytics/summary");
 }

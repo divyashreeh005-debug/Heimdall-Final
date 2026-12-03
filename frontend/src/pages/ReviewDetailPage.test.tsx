@@ -101,8 +101,10 @@ const mockSampleResult: ReviewResult = {
     unverifiedCount: 2,
     verifiedCount: 0
   },
-  affectedFiles: ["src/main/AccountRepo.java", "src/main/Calculator.java"]
+  affectedFiles: ["src/main/AccountRepo.java", "src/main/Calculator.java"],
+  riskAssessment: null
 };
+
 
 describe("ReviewDetailPage", () => {
   afterEach(() => {

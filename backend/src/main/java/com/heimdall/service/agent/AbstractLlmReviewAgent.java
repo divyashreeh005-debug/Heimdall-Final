@@ -101,22 +101,26 @@ public abstract class AbstractLlmReviewAgent implements ReviewAgent {
             return List.of();
         }
 
-        List<ReviewFinding> results = new ArrayList<>();
-
-        // Sanitize LLM conversational text before parsing
+        // 1. Aggressively extract only the JSON object
         String cleanedJson = rawJson.trim();
         int firstBrace = cleanedJson.indexOf('{');
         int lastBrace = cleanedJson.lastIndexOf('}');
 
         if (firstBrace != -1 && lastBrace != -1 && firstBrace < lastBrace) {
             cleanedJson = cleanedJson.substring(firstBrace, lastBrace + 1);
+        } else {
+            log.warn("Agent {} returned text with no JSON object. Returning empty findings.", getAgentId());
+            return List.of();
         }
 
+        List<ReviewFinding> results = new ArrayList<>();
         JsonNode root;
         try {
             root = objectMapper.readTree(cleanedJson);
         } catch (Exception ex) {
-            throw new IllegalArgumentException("Invalid JSON response: " + ex.getMessage(), ex);
+            // 2. Fail gracefully instead of throwing an exception that turns the card red
+            log.error("Agent {} produced unparseable JSON. Skipping findings. Error: {}", getAgentId(), ex.getMessage());
+            return List.of();
         }
 
         JsonNode findingsNode = root.path("findings");

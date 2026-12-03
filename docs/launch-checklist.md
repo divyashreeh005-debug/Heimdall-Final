@@ -1,74 +1,96 @@
-# HEIMDALL Pre-Launch Verification Checklist
 
-This checklist tracks mandatory pre-launch requirements across domain, branding, legal, security, accessibility, and production readiness. Every item must have an explicit status: `PASS`, `FAIL`, or `NOT VERIFIED`, accompanied by verification evidence.
 
-> [!IMPORTANT]
-> Any mandatory item marked `FAIL` or `NOT VERIFIED` blocks a production launch. Phase 1 provides secure GitHub App ingestion and the application foundation; production hosting, live test repository deployment, and legal review are tracked here as gating requirements.
 
----
+# HEIMDALL Launch Checklist
 
-## 1. Domain and Hosting
+Every item is `PASS`, `FAIL`, or `NOT VERIFIED`. `NOT VERIFIED` blocks launch.
+Last updated: 2026-11-21
 
-| Requirement | Status | Evidence / Notes |
-|---|---|---|
-| Connect custom domain controlled by owner | `NOT VERIFIED` | Currently operating in local development (`localhost:5173` / `localhost:8080`). Custom domain provisioning scheduled for production deployment phase. |
-| Configure and verify DNS records | `NOT VERIFIED` | Awaiting custom domain assignment. |
-| Configure HTTPS and valid SSL/TLS certificate | `NOT VERIFIED` | Local development uses standard HTTP. Production reverse proxy with automated TLS renewal required before launch. |
-| Verify production deployment and environment config | `NOT VERIFIED` | Local Docker Compose + Maven + Vite verified. Production cloud environment not yet provisioned. |
+## Build & Tests
 
----
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| B1 | Backend `mvn clean test` | PASS | 173 tests, 0 failures, 0 errors, 6 skipped (see B2), BUILD SUCCESS | 2026-11-21 |
+| B2 | Enumerate 6 skipped backend tests | NOT VERIFIED | Not yet enumerated; reasons unknown | 2026-11-21 |
+| B3 | Backend boots + connects to PostgreSQL + Flyway validates | PASS | Log: Spring Boot 3.4.5, Hikari connected, Flyway "Successfully validated 15 migrations", Tomcat :8080 | 2026-11-21 |
+| B4 | Frontend `npm test` | PASS | Vitest: 8 files, 39 tests passed | 2026-11-21 |
+| B5 | Frontend `tsc -b && vite build` | PASS | 2063 modules, built in 3.86s | 2026-11-21 |
 
-## 2. Branding & Assets
+## Health & readiness
 
-| Requirement | Status | Evidence / Notes |
-|---|---|---|
-| Create and install proper HEIMDALL favicon | `PASS` | Dedicated SVG favicon installed in `frontend/public/favicon.svg` and referenced in `frontend/index.html`. Visual identity features the guardian shield motif. |
-| Verify favicon in browser tabs and supported contexts | `PASS` | Verified standard link tags in HTML head with `image/svg+xml`. |
-| Remove "Made with AI" labels and template branding | `PASS` | Repository audited; no "Made with AI" badges, template watermarks, or mock sponsor logos exist. |
-| Keep product name and branding consistent | `PASS` | Product name "HEIMDALL" and subtitle "Evidence-driven pull request review" consistently applied across backend info endpoints, UI headers, and documentation. |
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| H1 | `/actuator/health` returns UP | PASS | `{"status":"UP","groups":["liveness","readiness"]}` | 2026-11-21 |
+| H2 | `/api/v1/system/health` honest about DOWN deps | PASS | Shows `github: DOWN`, `lm-studio: DOWN` with detail strings | 2026-11-21 |
+| H3 | `/api/v1/system/ready` returns UP with DB check | PASS | `{"status":"UP","checks":[{"name":"database","status":"UP"}]}` | 2026-11-21 |
+| H4 | System detail endpoint gated or summary-only in production | NOT VERIFIED | `/api/v1/system/**` currently permitted unauthenticated | 2026-11-21 |
 
----
+## Authentication & authorization
 
-## 3. Privacy and Legal
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| A1 | Unauthenticated `/api/v1/auth/me` → 401 | PASS | `{"error":"UNAUTHORIZED",...}`, status 401 | 2026-11-21 |
+| A2 | Two-user IDOR: B accesses A's `/jobs/{id}/review` → 404 | NOT VERIFIED | Not yet run | — |
+| A3 | Two-user IDOR: B accesses A's `/jobs` list → only B's visible | NOT VERIFIED | Not yet run | — |
+| A4 | Two-user IDOR: B accesses A's `/repositories` → only B's visible | NOT VERIFIED | Not yet run | — |
+| A5 | Logout invalidates server-side session | NOT VERIFIED | Not yet run | — |
+| A6 | CSRF double-submit in real browser (XSRF-TOKEN cookie → X-XSRF-TOKEN header) | NOT VERIFIED | Only unit-tested; not observed in browser network tab | — |
 
-| Requirement | Status | Evidence / Notes |
-|---|---|---|
-| Publish Privacy Policy page | `PASS` | Published at `/privacy` in frontend console and linked from application navigation and footer. |
-| Publish Terms and Conditions page | `PASS` | Published at `/terms` in frontend console and linked from application navigation and footer. |
-| Link Privacy Policy and Terms from navigation/footer | `PASS` | Secondary navigation links present in `AppLayout` sidebar footer. |
-| Accurately document collected, stored, and retained data | `PASS` | Documents specify schema tables (`system_info`, `webhook_deliveries`, `repositories`, `pull_requests`, `review_jobs`, `pull_request_contexts`, `context_file_entries`, `agent_executions`, `review_findings`, `finding_verifications`, `verification_audit_log`, `risk_assessments`). Explicitly documents bounded diff ingestion, contextual code snippets, and audit persistence without permanent code repository clones. |
-| Document GitHub permissions, repo handling, AI processing | `PASS` | Policy clearly outlines minimum required GitHub App read permissions (`Pull requests` read-only, `Metadata` read-only) and human-in-the-loop merge authority. |
-| Avoid unverified compliance claims (e.g. SOC2, HIPAA) | `PASS` | No unverified or fabricated compliance guarantees are made. |
-| Obtain formal legal counsel review before public launch | `NOT VERIFIED` | Requires external legal review prior to public production availability. |
+## Webhooks
 
----
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| W1 | Bad signature → 401 | PASS | `{"error":"UNAUTHORIZED","message":"Invalid or missing X-Hub-Signature-256 signature"}` | 2026-11-21 |
+| W2 | Missing signature → 401 | NOT VERIFIED | Not yet sent | — |
+| W3 | Valid signature, `ping` event → 200, delivery recorded | NOT VERIFIED | Requires real webhook secret | — |
+| W4 | Valid signature, `pull_request.opened` → job queued (202) | NOT VERIFIED | Requires real GitHub webhook | — |
+| W5 | Duplicate `X-GitHub-Delivery` → idempotent (returns existing) | NOT VERIFIED | Not yet tested | — |
 
-## 4. Security and Functionality
+## GitHub App integration
 
-| Requirement | Status | Evidence / Notes |
-|---|---|---|
-| Verify authentication and authorization architecture | `NOT VERIFIED` | Current implementation uses Spring Security with server-side Spring Session JDBC cookies, CSRF protection, authenticated API routes, and logout invalidation. Re-run backend integration tests and browser/API tests against this ZIP before marking verified. |
-| Test organization-level data isolation | `NOT VERIFIED` | User-scoped installation, repository, and review ownership checks are present in the implementation. Verify with two independent user sessions and cross-user resource-ID tests before launch. |
-| Verify secret management and environment configuration | `NOT VERIFIED` | The archive inspected contains `.env.example` only and no `.env` or `.pem` file. Confirm production secret-manager configuration and rotate previously exposed GitHub credentials before enabling live integration. |
-| Test critical workflows end-to-end | `NOT VERIFIED` | The source contains webhook, review processing, verification, and risk components. A live GitHub webhook-to-console workflow has not been verified as part of this archive inspection. |
-| Test failure handling for database and API dependencies | `NOT VERIFIED` | Exercise database outage, invalid webhook signature, malformed payload, GitHub rate limits, missing GitHub credentials, and LM Studio unavailability in the target environment. |
-| Ensure production data is never replaced by demo data | `PASS` | Dashboard and Review Jobs views query real API endpoints. When no repositories or jobs exist, clean empty states are rendered with configuration guidance rather than fake synthetic data. |
-| Test mobile responsiveness, accessibility, and navigation | `PASS` | Responsive CSS grid layout, semantic HTML landmarks (`nav`, `main`, `aside`, `section`), high-contrast colors, and WCAG AA contrast verified. |
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| G1 | Rotate previously exposed private key and webhook secret | NOT VERIFIED | Owner action required | — |
+| G2 | `/api/v1/github/installations` returns real installations | NOT VERIFIED | `github: DOWN` in health; not configured | — |
+| G3 | OAuth install flow completes and associates installation to user | NOT VERIFIED | Not run | — |
+| G4 | `getPullRequestFiles` returns real PR files | NOT VERIFIED | Not run | — |
+| G5 | `getFileContentAtCommit` returns file source at SHA | NOT VERIFIED | Not run | — |
 
----
+## AI / LM Studio
 
-## 5. Live GitHub Test Repository Verification
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| L1 | LM Studio reachable at configured base URL | NOT VERIFIED | `lm-studio: DOWN` in health | — |
+| L2 | `OpenAiCompatibleClient.chatCompletion` returns parseable JSON from a real model | NOT VERIFIED | Not run against live model | — |
+| L3 | `BugDetectionAgent` produces schema-conforming findings against a real PR | NOT VERIFIED | Not run end-to-end | — |
+| L4 | `SecurityReviewAgent` produces schema-conforming findings | NOT VERIFIED | Not run end-to-end | — |
 
-| Requirement | Status | Evidence / Notes |
-|---|---|---|
-| Live webhook delivery against test repository | `NOT VERIFIED` | Phase 1 automated integration and unit test suites pass completely. Live test execution against an external GitHub test repository requires configuring a public tunnel and live GitHub App credentials by the project operator. |
+## End-to-end pipeline
 
----
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| E1 | Webhook → job created → context assembled → agents run → findings verified → risk assessed → job COMPLETED | NOT VERIFIED | Requires G2–G5 and L1–L4 | — |
+| E2 | Verification Guard distinguishes VERIFIED / UNVERIFIED / REJECTED on real findings | NOT VERIFIED | Unit-tested; not observed end-to-end | — |
+| E3 | Risk Engine produces MERGE / REVIEW / BLOCK against real inputs | NOT VERIFIED | Unit-tested; not observed end-to-end | — |
+| E4 | Frontend renders real review result from live API | NOT VERIFIED | Vitest mocks `fetch` | — |
 
-## 6. Summary Status
+## Legal & brand
 
-| Total Checks | PASS | FAIL | NOT VERIFIED |
-|:---:|:---:|:---:|:---:|
-| 23 | 12 | 0 | 11 |
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| P1 | Privacy Policy page exists and is honest about scope | PASS | `PrivacyPage.tsx` marked "Draft for pre-release review" | 2026-11-21 |
+| P2 | Terms page exists and states recommendations are advisory | PASS | `TermsPage.tsx` states "Review recommendations are advisory" | 2026-11-21 |
+| P3 | Both pages linked from navigation and footer | PASS | `AppLayout.tsx` Governance section + `AuthPage.tsx` footer | 2026-11-21 |
+| P4 | Legal review by qualified counsel | NOT VERIFIED | Operator action required | — |
+| P5 | Favicon renders in browser tab | NOT VERIFIED | Not yet visually confirmed | — |
+| P6 | No "Made with AI" badges or template branding | PASS | Grep: none found in source | 2026-11-21 |
 
-**Launch Decision:** `BLOCKED`. Eleven items remain `NOT VERIFIED`, including backend/authentication verification against this archive, multi-user isolation, secret rotation/configuration, end-to-end GitHub workflow, dependency-failure handling, live webhook delivery, custom domain/DNS, HTTPS, and legal review. Recalculate this summary whenever checklist statuses change.
+## Hosting & domain
+
+| # | Item | Status | Evidence | Date |
+|---|------|--------|----------|------|
+| D1 | Custom domain connected | NOT VERIFIED | Local only | — |
+| D2 | HTTPS with valid certificate | NOT VERIFIED | HTTP only locally | — |
+| D3 | Production `SESSION_COOKIE_SECURE=true` | NOT VERIFIED | Dev cookie is `HttpOnly; SameSite=Lax`, not `Secure` — expected for localhost | — |
+| D4 | Production `CORS_ALLOWED_ORIGINS` set to deployed frontend | NOT VERIFIED | Dev defaults to `http://localhost:5173` | — |
+| D5 | `HEIMDALL_SECURITY_DEV_MODE=false` in production | NOT VERIFIED | Confirmed `isDevMode()` returns `false` in code; env not yet audited | — |

@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
-import { Activity, GitPullRequest, Map, ShieldCheck, Scale, GitBranch } from "lucide-react";
+import { Activity, Cpu, GitPullRequest, History, Map, ShieldCheck, Scale, GitBranch } from "lucide-react";
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   `group flex items-center gap-3 border-l-2 px-3 py-2.5 text-sm transition-colors ${
@@ -36,6 +36,26 @@ export function AppLayout() {
             <NavLink to="/jobs" className={linkClass}>
               <GitPullRequest className="h-4 w-4" strokeWidth={1.8} />
               <span>Review activity</span>
+            </NavLink>
+            <NavLink to="/history" className={linkClass}>
+              <History className="h-4 w-4" strokeWidth={1.8} />
+              <span>Account History</span>
+            </NavLink>
+            <NavLink to="/analytics" end className={linkClass}>
+              <Activity className="h-4 w-4" strokeWidth={1.8} />
+              <span>Analytics</span>
+            </NavLink>
+            <NavLink to="/analytics/verification" className={linkClass}>
+              <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
+              <span>Verification & Hallucinations</span>
+            </NavLink>
+            <NavLink to="/analytics/risk" className={linkClass}>
+              <Scale className="h-4 w-4" strokeWidth={1.8} />
+              <span>Risk Decisions</span>
+            </NavLink>
+            <NavLink to="/analytics/agents" className={linkClass}>
+              <Cpu className="h-4 w-4" strokeWidth={1.8} />
+              <span>Agent Performance</span>
             </NavLink>
             <NavLink to="/" end className={linkClass}>
               <Activity className="h-4 w-4" strokeWidth={1.8} />

@@ -1,74 +1,90 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
-import { fetchCurrentUser, loginUser, logoutUser, registerUser, setUnauthorizedHandler, type SessionUser } from "../api/client";
+import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { apiRequest, fetchCsrfToken } from '../api/client';
 
-type AuthContextValue = {
-  user: SessionUser | null;
+interface User {
+  userId: string;
+  email: string;
+  fullName: string;
+  role: string;
+  connectedInstallationsCount: number;
+}
+
+interface AuthContextType {
+  user: User | null;
   loading: boolean;
-  /** True when a signed-in session was rejected by the backend (expired or revoked). */
   sessionExpired: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, password: string, fullName: string) => Promise<void>;
   signOut: () => Promise<void>;
-  refresh: () => Promise<void>;
-};
-const AuthContext = createContext<AuthContextValue | null>(null);
+}
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<SessionUser | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [sessionExpired, setSessionExpired] = useState(false);
-  // While a deliberate sign-out is in flight, late 401s from in-flight requests are expected, not "expiry".
-  const signingOut = useRef(false);
 
-  const refresh = useCallback(async () => {
-    try { setUser(await fetchCurrentUser()); }
-    catch { setUser(null); }
-    finally { setLoading(false); }
-  }, []);
+  async function loadUser() {
+    try {
+      await fetchCsrfToken(); // Ensure CSRF token is ready
+      const data = await apiRequest<User>('/auth/me');
+      setUser(data);
+      setSessionExpired(false);
+    } catch (err: any) {
+      if (err.status === 401) {
+        setUser(null);
+      } else {
+        console.error('Failed to load user session', err);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
 
-  useEffect(() => { void refresh(); }, [refresh]);
-
-  // Any authenticated API call that comes back 401 means the session is gone: drop local state so
-  // <RequireAuth> sends the person to the sign-in page instead of leaving a half-working screen.
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      if (signingOut.current) return;
-      setSessionExpired(true);
-      setUser(null);
+    void loadUser();
+  }, []);
+
+  async function signIn(email: string, password: string) {
+    const data = await apiRequest<User>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
     });
-    return () => setUnauthorizedHandler(null);
-  }, []);
-
-  const signIn = useCallback(async (email: string, password: string) => {
-    const next = await loginUser({ email, password });
-    signingOut.current = false;
+    setUser(data);
     setSessionExpired(false);
-    setUser(next);
-  }, []);
+  }
 
-  const signUp = useCallback(async (email: string, password: string, fullName: string) => {
-    const next = await registerUser({ email, password, fullName });
-    signingOut.current = false;
+  async function signUp(email: string, password: string, fullName: string) {
+    const data = await apiRequest<User>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, fullName }),
+    });
+    setUser(data);
     setSessionExpired(false);
-    setUser(next);
-  }, []);
+  }
 
-  const signOut = useCallback(async () => {
-    signingOut.current = true;
-    try { await logoutUser(); }
-    finally { setSessionExpired(false); setUser(null); }
-  }, []);
+  async function signOut() {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } catch (err) {
+      // Ignore errors on logout
+    } finally {
+      setUser(null);
+    }
+  }
 
-  const value = useMemo(
-    () => ({ user, loading, sessionExpired, signIn, signUp, signOut, refresh }),
-    [user, loading, sessionExpired, signIn, signUp, signOut, refresh],
+  return (
+    <AuthContext.Provider value={{ user, loading, sessionExpired, signIn, signUp, signOut }}>
+      {children}
+    </AuthContext.Provider>
   );
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
-  const value = useContext(AuthContext);
-  if (!value) throw new Error("useAuth must be used inside AuthProvider");
-  return value;
+  const context = useContext(AuthContext);
+  if (context === undefined) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return context;
 }
